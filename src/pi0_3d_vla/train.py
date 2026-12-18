@@ -87,6 +87,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--num-threads", type=int, default=0)
     parser.add_argument("--freeze-vae", action="store_true", help="keep the VAE encoder frozen (use with a pretrained VAE)")
     parser.add_argument("--vae-checkpoint", type=str, default="", help="optional TinyCausalVAE checkpoint from pi0_3d_vla.train_vae")
+    parser.add_argument(
+        "--temporal-mask", action="store_true",
+        help="predict one mask per latent time slot (T'=latent frames) then upsample to [B,T,1,H,W]",
+    )
+    parser.add_argument(
+        "--temporal-refiner", action="store_true",
+        help="add a zero-initialized per-frame residual refiner on top of the slot mask (requires --temporal-mask)",
+    )
     return parser
 
 
@@ -102,7 +110,11 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     vocab = toy_vocab()
-    config = ModelConfig(vocab_size=len(vocab))
+    config = ModelConfig(
+        vocab_size=len(vocab),
+        temporal_mask=args.temporal_mask,
+        temporal_refiner=args.temporal_refiner,
+    )
     model = Pi0VideoVLA(config, vocab)
     if args.vae_checkpoint:
         vae, _ = load_vae_checkpoint(args.vae_checkpoint, map_location="cpu")
@@ -121,6 +133,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         image_size=config.image_size,
         vocab=vocab,
         max_instruction_tokens=config.max_instruction_tokens,
+        temporal_mask=config.temporal_mask,
     )
     val_ds = SyntheticVideoDataset(
         args.val_samples,
@@ -129,6 +142,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         image_size=config.image_size,
         vocab=vocab,
         max_instruction_tokens=config.max_instruction_tokens,
+        temporal_mask=config.temporal_mask,
     )
     train_loader = DataLoader(
         train_ds,

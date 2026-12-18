@@ -1,6 +1,8 @@
 # 05d：把 v0.1 从“单帧目标 mask”改造成“有时间顺序的逐帧 mask”
 
-> 这一页只给架构与改造蓝图，不执行代码。目标：让 mask 输出和你的去字幕一样是 `[B,T,1,H,W]`；但保留“槽级底座 + 逐帧 refinement”这个关键设计，因为 VAE 的时间轴是 4× 压缩的。
+> **状态：本蓝图已落地为可选实现**（`ModelConfig(temporal_mask=True)` / `train.py --temporal-mask`，可选 `temporal_refiner=True` / `--temporal-refiner`）。默认配置仍是原来的单帧 v0.1。本页保留为设计和读代码的索引。
+>
+> 目标：让 mask 输出和你的去字幕一样是 `[B,T,1,H,W]`；但保留“槽级底座 + 逐帧 refinement”这个关键设计，因为 VAE 的时间轴是 4× 压缩的。
 
 ## 1. 当前 v0.1 vs 目标
 

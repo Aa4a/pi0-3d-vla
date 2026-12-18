@@ -50,6 +50,7 @@ def main(argv: list[str] | None = None) -> None:
         image_size=cfg.image_size,
         vocab=model.vocab,
         max_instruction_tokens=cfg.max_instruction_tokens,
+        temporal_mask=cfg.temporal_mask,
     )
     sample = dataset[args.index]
     video = sample["video"].unsqueeze(0).to(device)
@@ -64,7 +65,7 @@ def main(argv: list[str] | None = None) -> None:
     print("checkpoint step:", payload.get("step"))
     print("ground truth :", sample["instruction"])
     print("prediction   :", prediction)
-    print(f"mask IoU={iou[0].item():.3f}  Dice={dice[0].item():.3f}  exact={prediction.strip() == sample['instruction'].strip()}")
+    print(f"mask IoU={iou.mean().item():.3f}  Dice={dice.mean().item():.3f}  exact={prediction.strip() == sample['instruction'].strip()}")
     if args.out:
         path = make_prediction_panel(sample, prediction, mask_logits[0], args.out)
         print("saved figure:", Path(path))

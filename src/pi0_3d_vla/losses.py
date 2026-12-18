@@ -9,15 +9,36 @@ import torch.nn.functional as F
 def _as_binary_mask_tensor(
     logits: torch.Tensor, target: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Normalize mask shapes to [B,1,H,W]; resize targets with nearest neighbour."""
+    """Normalize mask shapes to [B,1,H,W]; resize targets with nearest neighbour.
+
+    ``[B,T,1,H,W]`` temporal logits/targets are flattened to ``[B*T,1,H,W]``
+    so BCE and per-frame soft Dice work unchanged.  A ``[B,1,H,W]`` target
+    may also be shared across all T frames.
+    """
     logits = logits.float()
     if logits.ndim == 3:
         logits = logits.unsqueeze(1)
-    if logits.ndim != 4 or logits.shape[1] != 1:
-        raise ValueError(f"mask logits must be [B,1,H,W], got {tuple(logits.shape)}")
     target = target.float()
     if target.ndim == 3:
         target = target.unsqueeze(1)
+    if logits.ndim == 5:
+        if logits.shape[2] != 1:
+            raise ValueError(
+                f"temporal mask logits must be [B,T,1,H,W], got {tuple(logits.shape)}"
+            )
+        b, t = logits.shape[:2]
+        if target.ndim == 4 and target.shape[0] == b and target.shape[1] == 1:
+            target = target.unsqueeze(1).expand(
+                b, t, 1, target.shape[-2], target.shape[-1]
+            )
+        if target.ndim != 5 or tuple(target.shape[:3]) != (b, t, 1):
+            raise ValueError(
+                f"mask target must be [B,T,1,H,W] or [B,1,H,W], got {tuple(target.shape)}"
+            )
+        logits = logits.flatten(0, 1)
+        target = target.flatten(0, 1)
+    if logits.ndim != 4 or logits.shape[1] != 1:
+        raise ValueError(f"mask logits must be [B,1,H,W], got {tuple(logits.shape)}")
     if target.ndim != 4 or target.shape[1] != 1:
         raise ValueError(f"mask target must be [B,1,H,W], got {tuple(target.shape)}")
     if target.shape[-2:] != logits.shape[-2:]:
@@ -34,11 +55,12 @@ def mask_loss_terms(
     dice_weight: float = 0.5,
     smooth: float = 1.0,
 ) -> dict[str, torch.Tensor]:
-    """BCE-with-logits + soft Dice loss for a single binary target mask.
+    """BCE-with-logits + soft Dice loss for binary target masks.
 
     Dice is computed per sample and averaged.  The target mask is the goal
     region, so positive pixels are usually a small fraction of the image; the
-    Dice term keeps the model from collapsing to "all background".
+    Dice term keeps the model from collapsing to "all background".  Temporal
+    tensors [B,T,1,H,W] are scored per frame after flattening B and T.
     """
     logits, target = _as_binary_mask_tensor(logits, target)
     bce = F.binary_cross_entropy_with_logits(logits, target)

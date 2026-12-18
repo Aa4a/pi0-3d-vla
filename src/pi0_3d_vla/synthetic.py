@@ -156,6 +156,7 @@ class SyntheticVideoDataset(Dataset):
         image_size: int = 64,
         vocab: Vocab | None = None,
         max_instruction_tokens: int = 24,
+        temporal_mask: bool = False,
     ) -> None:
         self.num_samples = int(num_samples)
         self.seed = int(seed)
@@ -163,6 +164,7 @@ class SyntheticVideoDataset(Dataset):
         self.image_size = int(image_size)
         self.vocab = vocab or toy_vocab()
         self.max_instruction_tokens = int(max_instruction_tokens)
+        self.temporal_mask = bool(temporal_mask)
 
     def __len__(self) -> int:
         return self.num_samples
@@ -178,6 +180,11 @@ class SyntheticVideoDataset(Dataset):
         video = torch.from_numpy(raw["video"]).permute(0, 3, 1, 2).float()
         video = video.div(127.5).sub(1.0)  # [0,255] -> [-1,1]
         mask = torch.from_numpy(raw["mask"]).unsqueeze(0)  # [1,H,W]
+        if self.temporal_mask:
+            # The toy goal-pad region is time-invariant.  Expand it to a
+            # per-frame mask [T,1,H,W] so the temporal head/loss can be
+            # exercised; real datasets should provide per-frame labels.
+            mask = mask.unsqueeze(0).expand(self.frames, -1, -1, -1).clone()
 
         tokens = [self.vocab.bos_id, *self.vocab.encode(raw["instruction"]), self.vocab.eos_id]
         if len(tokens) - 1 > self.max_instruction_tokens:

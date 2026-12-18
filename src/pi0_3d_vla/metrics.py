@@ -16,13 +16,35 @@ def hard_mask_scores(logits: torch.Tensor, target: torch.Tensor) -> tuple[torch.
 
     Empty ground truth and empty prediction count as a perfect match for that
     sample.  (All toy samples have a non-empty mask; this just keeps the helper
-    safe for other datasets.)
+    safe for other datasets.)  Temporal ``[B,T,1,H,W]`` tensors are flattened
+    to ``[B*T,1,H,W]`` and return one score per frame.
     """
     if logits.ndim == 3:
         logits = logits.unsqueeze(1)
     if target.ndim == 3:
         target = target.unsqueeze(1)
-    target = target.to(device=logits.device).float().gt(0.5)
+    target = target.to(device=logits.device)
+    if logits.ndim == 5:
+        if logits.shape[2] != 1:
+            raise ValueError(
+                f"temporal mask logits must be [B,T,1,H,W], got {tuple(logits.shape)}"
+            )
+        b, t = logits.shape[:2]
+        if target.ndim == 4 and target.shape[0] == b and target.shape[1] == 1:
+            target = target.unsqueeze(1).expand(
+                b, t, 1, target.shape[-2], target.shape[-1]
+            )
+        if target.ndim != 5 or tuple(target.shape[:3]) != (b, t, 1):
+            raise ValueError(
+                f"mask target must be [B,T,1,H,W] or [B,1,H,W], got {tuple(target.shape)}"
+            )
+        logits = logits.flatten(0, 1)
+        target = target.flatten(0, 1)
+    if logits.ndim != 4 or logits.shape[1] != 1:
+        raise ValueError(f"mask logits must be [B,1,H,W], got {tuple(logits.shape)}")
+    if target.ndim != 4 or target.shape[1] != 1:
+        raise ValueError(f"mask target must be [B,1,H,W], got {tuple(target.shape)}")
+    target = target.float().gt(0.5)
     pred = torch.sigmoid(logits.float()).ge(0.5)
     dims = tuple(range(1, logits.ndim))
     inter = (pred & target).sum(dim=dims).float()
@@ -63,8 +85,11 @@ def evaluate_vla(
                 sums[key] += value * batch_size
 
             iou, dice = hard_mask_scores(outputs["mask_logits"], mask)
-            sums["mask_iou"] += float(iou.sum().item())
-            sums["mask_dice"] += float(dice.sum().item())
+            # iou/dice are [B] by default and [B*T] in temporal-mask mode.
+            # Multiply the mean by the batch size so the final division by
+            # ``count`` averages equally over all evaluated frames.
+            sums["mask_iou"] += float(iou.mean().item()) * batch_size
+            sums["mask_dice"] += float(dice.mean().item()) * batch_size
 
             valid = labels.ne(-100)
             predicted = outputs["instruction_logits"].argmax(dim=-1)
@@ -115,8 +140,8 @@ def evaluate_generation(
                     "ground_truth": ground_truth,
                     "prediction": prediction,
                     "exact": prediction.strip() == ground_truth.strip(),
-                    "mask_iou": float(iou[0].item()),
-                    "mask_dice": float(dice[0].item()),
+                    "mask_iou": float(iou.mean().item()),
+                    "mask_dice": float(dice.mean().item()),
                 }
             )
     finally:

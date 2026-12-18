@@ -53,12 +53,20 @@ class ModelConfig:
     image_size: int = 64
     max_instruction_tokens: int = 24
     vae: VAEConfig = field(default_factory=VAEConfig)
+    # v0.1 default: one target-space mask [B,1,H,W] aligned with the last frame.
+    # temporal_mask=True: one mask per latent time slot, T'=latent frames.
+    temporal_mask: bool = False
+    # Optional zero-initialized per-frame residual refiner on top of the slot
+    # mask (takes per-frame RGB + frame difference + slot prior).
+    temporal_refiner: bool = False
 
     def __post_init__(self) -> None:
         if self.d_model % self.n_heads != 0:
             raise ValueError("d_model must be divisible by n_heads")
         if self.max_instruction_tokens < 2:
             raise ValueError("max_instruction_tokens must be at least 2 (BOS + one token)")
+        if self.temporal_refiner and not self.temporal_mask:
+            raise ValueError("temporal_refiner requires temporal_mask=True")
         # Divisibility is checked by the selected VAE backend.  TinyCausalVAE
         # needs T divisible by 4 and H/W divisible by 8; Wan needs T = 4n+1
         # (e.g. 9, 17, 33) and H/W divisible by 8.
@@ -81,7 +89,9 @@ class ModelConfig:
         return cls(vae=VAEConfig(**vae_data), **data)
 
 
-def tiny_debug_config(vocab_size: int) -> ModelConfig:
+def tiny_debug_config(
+    vocab_size: int, *, temporal_mask: bool = False, temporal_refiner: bool = False
+) -> ModelConfig:
     """A very small configuration used by the unit tests and CPU smoke checks."""
 
     return ModelConfig(
@@ -94,4 +104,6 @@ def tiny_debug_config(vocab_size: int) -> ModelConfig:
         image_size=32,
         max_instruction_tokens=16,
         vae=VAEConfig(base_channels=8, latent_channels=2),
+        temporal_mask=temporal_mask,
+        temporal_refiner=temporal_refiner,
     )

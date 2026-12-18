@@ -17,6 +17,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .config import ModelConfig
+from .refiner import FrameMaskRefiner
 from .transformer import RMSNorm, TransformerBlock, build_structured_attention_mask
 from .vae import TinyCausalVAE
 from .vocab import Vocab
@@ -61,7 +62,9 @@ class Pi0VideoVLA(nn.Module):
         self.latent_w = int(latent_w)
         self.latent_channels = int(vae_module.latent_channels)
         self.n_video_tokens = self.latent_t * self.latent_h * self.latent_w
-        self.n_mask_tokens = self.latent_h * self.latent_w
+        self.temporal_mask = bool(config.temporal_mask)
+        self.n_mask_slots = self.latent_t if self.temporal_mask else 1
+        self.n_mask_tokens = self.n_mask_slots * self.latent_h * self.latent_w
 
         d = config.d_model
         self.video_proj = nn.Linear(self.latent_channels, d)
@@ -85,6 +88,9 @@ class Pi0VideoVLA(nn.Module):
         self.norm = RMSNorm(d)
         self.mask_head = nn.Linear(d, 1)
         self.lm_head = nn.Linear(d, len(vocab), bias=False)
+        self.frame_refiner: nn.Module | None = (
+            FrameMaskRefiner() if config.temporal_refiner else None
+        )
 
         self._init_trunk_weights()
         # Attach the VAE *after* initializing the trunk: self.apply would
@@ -154,7 +160,9 @@ class Pi0VideoVLA(nn.Module):
                 tokens with the returned ``instruction_logits`` [B, L, V].
 
         Returns:
-            ``mask_logits`` [B, 1, H, W] at video resolution (sigmoid -> prob),
+            ``mask_logits`` [B, 1, H, W] by default (one mask for the last
+            frame); with ``temporal_mask=True`` it is [B, T, 1, H, W] and
+            ``slot_mask_logits`` [B, T', 1, H, W] is also returned.
             ``instruction_logits`` [B, L, vocab_size].
         """
         if video.ndim != 5 or video.shape[1] != 3:
@@ -196,16 +204,34 @@ class Pi0VideoVLA(nn.Module):
         mask_hidden = x[:, video_end:mask_end]
         instruction_hidden = x[:, mask_end:]
 
-        coarse_mask = self.mask_head(mask_hidden)  # [B, Nm, 1]
-        coarse_mask = coarse_mask.reshape(b, 1, self.latent_h, self.latent_w)
-        mask_logits = F.interpolate(
-            coarse_mask, size=(height, width), mode="bilinear", align_corners=False
-        )
+        flat_mask = self.mask_head(mask_hidden)  # [B, Nm, 1]
         instruction_logits = self.lm_head(instruction_hidden)
+        slot_logits: torch.Tensor | None = None
+        if self.temporal_mask:
+            coarse_mask = flat_mask.reshape(
+                b, self.n_mask_slots, 1, self.latent_h, self.latent_w
+            )
+            slot_logits = F.interpolate(
+                coarse_mask.flatten(0, 1),
+                size=(height, width), mode="bilinear", align_corners=False,
+            ).reshape(b, self.n_mask_slots, 1, height, width)
+            mask_logits = F.interpolate(
+                slot_logits, size=(frames, height, width),
+                mode="trilinear", align_corners=False,
+            )
+            if self.frame_refiner is not None:
+                mask_logits = mask_logits + self.frame_refiner(video, mask_logits)
+        else:
+            coarse_mask = flat_mask.reshape(b, 1, self.latent_h, self.latent_w)
+            mask_logits = F.interpolate(
+                coarse_mask, size=(height, width), mode="bilinear", align_corners=False
+            )
         out: dict[str, torch.Tensor] = {
             "mask_logits": mask_logits,
             "instruction_logits": instruction_logits,
         }
+        if slot_logits is not None:
+            out["slot_mask_logits"] = slot_logits
         if return_aux:
             out["latents"] = z
             out["video_tokens"] = video_tokens
@@ -231,7 +257,8 @@ class Pi0VideoVLA(nn.Module):
                 allows (``max_instruction_tokens - 1``, including EOS).
 
         Returns:
-            ``mask_logits`` [B,1,H,W], ``instruction_ids`` [B,N] (generated
+            ``mask_logits`` [B,1,H,W] (or [B,T,1,H,W] with
+            ``temporal_mask=True``), ``instruction_ids`` [B,N] (generated
             tokens, EOS included when generated), ``finished`` [B] bool.
         """
         if video.ndim == 4:

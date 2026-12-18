@@ -84,7 +84,11 @@ def make_prediction_panel(
     *,
     scale: int | None = None,
 ) -> Path:
-    """Create a 2-row figure: video/GT mask on top, prediction/mask/text below."""
+    """Create a 2-row figure: video/GT mask on top, prediction/mask/text below.
+
+    For temporal masks [T,1,H,W] (or targets [T,1,H,W]) the last frame is
+    shown; the per-frame sequence is still returned by the model.
+    """
     video = sample["video"].detach().float().cpu()  # [3,T,H,W]
     _, t, h, w = video.shape
     if scale is None:
@@ -93,14 +97,17 @@ def make_prediction_panel(
 
     last = _frame_to_uint8(video[:, -1])
     gt_mask = sample["mask"].detach().float().cpu().numpy()
+    if gt_mask.ndim == 4:
+        gt_mask = gt_mask[-1]
     if gt_mask.ndim == 3:
         gt_mask = gt_mask[0]
     gt_bool = gt_mask > 0.5
 
     logits = mask_logits.detach().float().cpu()
     if logits.ndim == 4:
+        logits = logits[-1] if logits.shape[0] == t else logits[0]
+    if logits.ndim == 3:
         logits = logits[0]
-    logits = logits.squeeze(0)
     if tuple(logits.shape) != (h, w):
         logits = torch.nn.functional.interpolate(
             logits.view(1, 1, *logits.shape), size=(h, w), mode="bilinear", align_corners=False

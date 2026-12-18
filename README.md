@@ -87,11 +87,12 @@ instruction_logits: [B, L, V]     # 自回归语言指令的 next-token logits�
 
 - `mask` 定义：**示范动作结束时应被占据/操作的目标区域**（例如目标垫子的像素区域），坐标系是输入视频最后一帧的相机视角。不是“此刻物体在哪”的分割 mask，也不是每一帧都输出一张 mask。
 - `instruction` 定义：描述这段示范动作的自然语言命令，例如 `put the red block on the blue pad`。
+- 可选 `temporal_mask=True`：输出逐槽/逐帧 mask，主输出 `mask_logits [B,T,1,H,W]`，另带 `slot_mask_logits [B,T',1,H,W]`（见下方“逐帧 mask 模式”）。
 
 ## 模型结构（读完这一段就能看懂全仓库）
 
 1. **3D 视频 VAE**：把 `[B,3,T,H,W]` 编码成 `[B,Cz,T',H',W']`，再展平成 `Nv = T'·H'·W'` 个视频 token。默认压缩 `4×` 时间、`8×` 空间；在玩具数据上 `8×64×64 → 2×8×8`，`Cz=4`，所以 `Nv=128`。真实实验可以换成 Wan2.1 VAE 的 16 通道 latent（见 `wan_adapter.py`）。
-2. **Mask queries**：`Nm = H'·W'` 个**可学习的 query**（不是一个框 prompt）。它们通过同一个联合 self-attention（joint self-attention）去读视频 latent token——信息流上相当于 query 对 video memory 的 cross-attention，但实现上没有独立的 cross-attention 子层（见下方“TransformerBlock 内部”）。然后每个 query 输出一个 mask logit，再双线性插值回原图分辨率。这和“视觉 token 作 memory、mask 侧用 query 去看它”的思路一致。
+2. **Mask queries**：默认 `Nm = H'·W'` 个**可学习的 query**（不是一个框 prompt），只输出最后一帧目标区域；`temporal_mask=True` 时变成 `T'·H'·W'` 个，输出有时间顺序的 mask（见“逐帧 mask 模式”）。它们通过同一个联合 self-attention（joint self-attention）去读视频 latent token——信息流上相当于 query 对 video memory 的 cross-attention，但实现上没有独立的 cross-attention 子层（见下方“TransformerBlock 内部”）。然后每个 query 输出一个 mask logit，再双线性插值回原图分辨率。这和“视觉 token 作 memory、mask 侧用 query 去看它”的思路一致。
 3. **Instruction tokens**：`[BOS, w0, ..., w_{L-1}]` 嵌入后与视频 token、mask queries 拼进**同一个 Transformer**，用因果语言模型头逐词预测。
 4. **结构化 attention mask**：三种 token 放在同一序列里，但能看见谁有严格规则：
 
@@ -135,6 +136,22 @@ y = self.out(y.transpose(1, 2).reshape(b, n, d))
 - **“等价于 cross-attention”是就信息流说的**：mask queries 当 query、video tokens 当 key/value，这一段注意力确实是 cross 的读法；但它是在同一张联合 attention 矩阵里被 mask 出来的子块，不是第二个 attention module，也没有另一套 QKV 参数。
 - **没有跨模态专用参数**：三类 token 共用同一个 block 的全部权重；位置编码只在输入层加一次，不在 block 内。
 - 一个 block 的顺序是 `RMSNorm → SelfAttention → residual → RMSNorm → SwiGLU → residual`；attention 的 `1/√d_k` 缩放、softmax、dropout 都在 `F.scaled_dot_product_attention` 内部完成。
+
+### 逐帧 mask 模式（可选）
+
+默认 v0.1 仍是单帧 mask。要打开逐帧模式：
+
+```python
+cfg = ModelConfig(vocab_size=len(vocab), temporal_mask=True)
+# 可选：在槽级 mask 后加逐帧 residual refiner
+cfg = ModelConfig(vocab_size=len(vocab), temporal_mask=True, temporal_refiner=True)
+```
+
+- `n_mask_slots = T'`（tiny toy：8 帧 → 2 slots），`mask_queries` 变成 `T'·H'·W'` 个；
+- forward 额外返回 `slot_mask_logits [B,T',1,H,W]`，主输出 `mask_logits [B,T,1,H,W]`（slot 经 trilinear 时间上采样到 T 帧）；
+- `temporal_refiner=True` 时启用 [refiner.py](src/pi0_3d_vla/refiner.py)：输入原视频 RGB、前向帧差与槽级 prior，3 层小 Conv，最后一层零初始化 → 初始时等价于槽级结果；
+- `losses.mask_loss_terms` / `metrics.hard_mask_scores` 都接受 5D `[B,T,1,H,W]` 输入；`SyntheticVideoDataset(temporal_mask=True)` 会返回 `[T,1,H,W]` 的目标（toy 目标垫在时间上不变，只是把目标扩展到每一帧；真实逐帧数据请提供逐帧标签）；
+- 训练 CLI 加 `--temporal-mask`，并可选 `--temporal-refiner`。`infer` 会自动读取 checkpoint 的 `temporal_mask` 配置。
 
 ## 快速开始
 
