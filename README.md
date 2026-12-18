@@ -65,6 +65,8 @@ video [B,3,T,H,W] ─►│ TinyCausalVAE: 4×时间 / 8×空间 / Cz=4         
 
 VAE latent 和指令文本如何对齐、为什么用联合注意力：见 [05b：latent 与文本的对齐 FAQ](docs/05b_latent_text_alignment.md)。
 
+去字幕 mask 是逐帧、有时间顺序的——它和 VAE latent、连续动作如何对齐：见 [05c：时间有序的 mask](docs/05c_time_ordered_mask.md)。
+
 ## 问题定义
 
 **输入**
