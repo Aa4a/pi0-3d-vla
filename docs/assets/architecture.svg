@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="790" viewBox="0 0 1440 790" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="920" viewBox="0 0 1440 920" role="img" aria-labelledby="title desc">
   <title id="title">pi0-3d-vla v0.1 architecture</title>
-  <desc id="desc">A robot demonstration clip is encoded by a causal 3D video VAE. Video tokens, learnable mask queries and instruction tokens share a unified Transformer with structured attention. A mask head outputs a target-space mask and an LM head outputs a language instruction.</desc>
+  <desc id="desc">A robot demonstration clip is encoded by a causal 3D video VAE (encoder only, no VAE decoder in this forward). Video tokens, learnable mask queries and instruction tokens are concatenated into one sequence and pass through a stack of TransformerBlocks. Each block is pre-norm RMSNorm, joint self-attention over the whole sequence with one QKV and a structured boolean mask, then RMSNorm and SwiGLU, with residual connections. There is no separate cross-attention module: the mask-query-to-video sub-block is the cross-attention-like information flow. A mask head outputs a target-space mask and an LM head outputs a language instruction.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
@@ -14,6 +14,9 @@
       .mono { font: 13px Consolas, 'SFMono-Regular', Menlo, monospace; fill: #334155; }
       .label { font: 600 14px 'Segoe UI', 'Noto Sans SC', Arial, sans-serif; fill: #334155; }
       .small { font: 13px 'Segoe UI', 'Noto Sans SC', Arial, sans-serif; fill: #475569; }
+      .tiny { font: 12px 'Segoe UI', 'Noto Sans SC', Arial, sans-serif; fill: #475569; }
+      .blockbox { fill: #ffffff; stroke: #a5b4fc; stroke-width: 1.5; }
+      .op { fill: #e0e7ff; stroke: #6366f1; stroke-width: 1.5; }
       .arrow { stroke: #475569; stroke-width: 2.2; fill: none; marker-end: url(#arrow); }
       .thin { stroke: #94a3b8; stroke-width: 1.5; fill: none; }
       .video { fill: #dbeafe; stroke: #2563eb; stroke-width: 2; }
@@ -24,7 +27,7 @@
     </style>
   </defs>
 
-  <rect class="bg" width="1440" height="790"/>
+  <rect class="bg" width="1440" height="920"/>
   <text class="title" x="40" y="44">pi0-3d-vla (v0.1) — one robot video clip, two outputs</text>
   <text class="sub" x="40" y="71">Offline demonstration clip → target-space mask + natural-language instruction (toy-scale teaching model)</text>
 
@@ -45,7 +48,7 @@
   <!-- VAE -->
   <rect class="video" x="340" y="110" width="270" height="82" rx="14"/>
   <text class="box-title" x="358" y="138">Causal 3D video VAE</text>
-  <text class="small" x="358" y="160">shared, frozen tokenizer</text>
+  <text class="tiny" x="358" y="160">encoder-only · no decoder in VLA forward</text>
   <text class="small" x="358" y="180">4× temporal · 8× spatial · KL</text>
 
   <line class="arrow" x1="280" y1="160" x2="338" y2="160"/>
@@ -62,7 +65,7 @@
   <path class="arrow" d="M 280 487 L 648 487"/>
 
   <!-- core transformer -->
-  <rect class="core" x="650" y="96" width="380" height="500" rx="20"/>
+  <rect class="core" x="650" y="96" width="380" height="614" rx="20"/>
   <text class="box-title" x="672" y="130">Unified Transformer × L</text>
   <text class="small" x="672" y="151">same weights for all token types</text>
 
@@ -74,17 +77,49 @@
   <text class="label" x="912" y="199">text L</text>
   <text class="mono" x="672" y="236">[ video | mask queries | instruction ]</text>
 
-  <text class="label" x="672" y="280">Structured attention visibility</text>
-  <text class="box-sub" x="686" y="306">• video  →  video only (bidirectional)</text>
-  <text class="box-sub" x="686" y="332">• mask   →  video + mask queries</text>
-  <text class="box-sub" x="686" y="358">• text   →  video + mask + causal text</text>
-  <text class="small" x="686" y="390">mask never sees text; video never sees mask/text</text>
+  <!-- one TransformerBlock, expanded -->
+  <rect class="blockbox" x="668" y="252" width="344" height="190" rx="12"/>
+  <text class="box-title" x="690" y="274">One TransformerBlock (repeated × L)</text>
 
-  <line class="thin" x1="672" y1="416" x2="1008" y2="416"/>
-  <text class="label" x="672" y="446">Outputs at the last layer</text>
-  <text class="box-sub" x="686" y="472">h_mask → mask head → target mask</text>
-  <text class="box-sub" x="686" y="498">h_text → LM head → next-token logits</text>
-  <text class="box-sub" x="686" y="524">(h_video is the shared latent memory)</text>
+  <text class="mono" x="680" y="308">x</text>
+  <line class="arrow" x1="694" y1="303" x2="704" y2="303"/>
+  <rect class="op" x="706" y="286" width="80" height="34" rx="8"/>
+  <text class="label" x="714" y="308">RMSNorm</text>
+  <line class="arrow" x1="786" y1="303" x2="797" y2="303"/>
+  <rect class="op" x="798" y="284" width="126" height="46" rx="8"/>
+  <text class="label" x="808" y="302">SelfAttention</text>
+  <text class="tiny" x="808" y="320">one qkv(x) · SDPA</text>
+  <line class="arrow" x1="924" y1="304" x2="933" y2="304"/>
+  <text class="label" x="938" y="309">+ x</text>
+
+  <text class="mono" x="680" y="361">x</text>
+  <line class="arrow" x1="694" y1="356" x2="704" y2="356"/>
+  <rect class="op" x="706" y="340" width="80" height="32" rx="8"/>
+  <text class="label" x="714" y="361">RMSNorm</text>
+  <line class="arrow" x1="786" y1="356" x2="797" y2="356"/>
+  <rect class="op" x="798" y="338" width="126" height="40" rx="8"/>
+  <text class="label" x="808" y="355">SwiGLU</text>
+  <text class="tiny" x="808" y="371">d→2h, SiLU × up</text>
+  <line class="arrow" x1="924" y1="357" x2="933" y2="357"/>
+  <text class="label" x="938" y="362">+ x</text>
+
+  <text class="tiny" x="680" y="402">Q, K, V all from the same x · one softmax</text>
+  <text class="tiny" x="680" y="422">joint self-attention · structured bool mask</text>
+  <text class="tiny" x="680" y="438">no separate cross-attention module / weights</text>
+
+  <text class="label" x="672" y="474">Structured attention visibility (True = allowed)</text>
+  <text class="box-sub" x="686" y="498">• video  →  video only (bidirectional)</text>
+  <text class="box-sub" x="686" y="520">• mask   →  video + mask queries</text>
+  <text class="box-sub" x="686" y="542">• text   →  video + mask + causal text</text>
+  <text class="small" x="686" y="566">mask never sees text; video never sees mask/text</text>
+  <text class="small" x="686" y="586">mask Q × video K/V is a sub-block of that same</text>
+  <text class="small" x="686" y="603">attention: cross-attention-like flow, not a module</text>
+
+  <line class="thin" x1="672" y1="620" x2="1008" y2="620"/>
+  <text class="label" x="672" y="644">Outputs at the last layer</text>
+  <text class="box-sub" x="686" y="667">h_mask → mask head → target mask</text>
+  <text class="box-sub" x="686" y="688">h_text → LM head → next-token logits</text>
+  <text class="box-sub" x="686" y="708">(h_video is the shared latent memory)</text>
 
   <!-- arrows to output heads -->
   <path class="arrow" d="M 1032 146 L 1074 146"/>
@@ -113,17 +148,19 @@
   <!-- shape notes in the free space below the input arrows -->
   <text class="small" x="350" y="584">toy latent: [B, 4, 2, 8, 8] → Nv = 128; mask queries: Nm = 64</text>
   <text class="small" x="350" y="604">Wan2.1 latent: 16 channels, T = 4n+1 frames, H/W divisible by 8</text>
+  <text class="small" x="40" y="642">VAE: encoder required → z; decoder is not used by the VLA objective.</text>
+  <text class="small" x="40" y="662">Decoder only for standalone VAE pretraining or visual debugging.</text>
 
   <!-- losses -->
-  <rect x="40" y="626" width="650" height="112" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
-  <text class="box-title" x="60" y="657">Mask objective</text>
-  <text class="box-sub" x="60" y="683">BCEWithLogits + 0.5 × soft Dice against the goal-region mask</text>
-  <text class="small" x="60" y="706">shape: logits [B,1,H,W]  target [B,1,H,W]  (Dice per sample, then mean)</text>
+  <rect x="40" y="746" width="650" height="112" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+  <text class="box-title" x="60" y="777">Mask objective</text>
+  <text class="box-sub" x="60" y="803">BCEWithLogits + 0.5 × soft Dice against the goal-region mask</text>
+  <text class="small" x="60" y="826">shape: logits [B,1,H,W]  target [B,1,H,W]  (Dice per sample, then mean)</text>
 
-  <rect x="720" y="626" width="680" height="112" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
-  <text class="box-title" x="740" y="657">Language objective</text>
-  <text class="box-sub" x="740" y="683">next-token cross-entropy on labels shifted left by one; padding labels = -100</text>
-  <text class="small" x="740" y="706">BOS → w0 … → EOS; teacher forcing in training, greedy decoding at inference</text>
+  <rect x="720" y="746" width="680" height="112" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+  <text class="box-title" x="740" y="777">Language objective</text>
+  <text class="box-sub" x="740" y="803">next-token cross-entropy on labels shifted left by one; padding labels = -100</text>
+  <text class="small" x="740" y="826">BOS → w0 … → EOS; teacher forcing in training, greedy decoding at inference</text>
 
-  <text class="small" x="40" y="770">v0.1 scope: no flow-matching action expert yet. “Instruction” means a natural-language command, not joint-space actions. Synthetic data is a teaching fixture, not a robot benchmark.</text>
+  <text class="small" x="40" y="892">v0.1 scope: no flow-matching action expert yet. “Instruction” means a natural-language command, not joint-space actions. Synthetic data is a teaching fixture, not a robot benchmark.</text>
 </svg>

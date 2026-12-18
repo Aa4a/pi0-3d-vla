@@ -5,7 +5,7 @@
 ## 1. 总架构图
 
 ```text
-                           ┌───────────────── 冻结 / 固定 tokenizer ─────────────────┐
+                           ┌───────────────── 3D VAE tokenizer（可冻结）─────────────────┐
                            │                                                        │
 video [B,3,T,H,W] ────────►│  3D VAE Encoder                                         │
 （手抓物体移动的整段视频）  │  TinyCausalVAE: 4×时间 / 8×空间 / Cz=4                   │
@@ -54,7 +54,7 @@ GitHub 可渲染的 Mermaid 版本：
 
 ```mermaid
 flowchart LR
-    V["video<br/>[B,3,T,H,W]"] --> E["3D VAE Encoder<br/>TinyCausalVAE / WanVAEAdapter<br/>frozen tokenizer"]
+    V["video<br/>[B,3,T,H,W]"] --> E["3D VAE Encoder<br/>TinyCausalVAE / WanVAEAdapter<br/>tokenizer (freeze when pretrained)"]
     E --> Z["z [B,Cz,T',H',W']"]
     Z --> P["flatten + Linear(Cz→d)<br/>+ video_pos_embed"]
     P --> X["x = [video | mask_queries | instruction]<br/>[B, Nv+Nm+L, d]"]
@@ -93,9 +93,9 @@ video [B, 3, T, H, W]
 
 **训练时怎么处理 VAE：**
 
-- 默认冻结（`freeze-vae`）：`self.vae.encode` 在 `torch.no_grad()` 下跑，只训练 transformer/heads；
-- 代码也提供 `set_vae_trainable(True)`，但不建议一开始端到端微调；
-- 因为 VAE 冻结，latent 可以提前算好缓存，训练时不再重复 encode。
+- 是否冻结由 `train.py --freeze-vae` 控制：开了以后 `self.vae.encode` 在 `torch.no_grad()` 下跑，只训练 transformer/heads；
+- `model.set_vae_trainable(False)` 也可冻结；用预训练 VAE（如 Wan）时建议冻结，不建议一开始端到端微调；toy VAE 默认随 VLA 训练（除非传 `--freeze-vae`）；
+- VAE 冻结后，latent 可以提前算好缓存，训练时不再重复 encode。
 
 **为什么不是把 π0 放进 VAE：** VAE 只做“视频 → 连续 latent 的压缩表示”，它既不懂指令，也不输出 mask。π0-style 的部分全在 VAE 之后的 transformer 和两个输出头。
 

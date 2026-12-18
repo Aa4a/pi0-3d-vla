@@ -13,7 +13,7 @@
 终端 / 纯文本可读版：
 
 ```text
-                        ┌──────────── 冻结的 3D VAE Encoder ────────────┐
+                        ┌──────── 3D VAE Encoder（只作 tokenizer）────────┐
 video [B,3,T,H,W] ────► │ TinyCausalVAE: 4×时间 / 8×空间 / Cz=4          │
 （机器人手抓物体移动）   │ WanVAEAdapter: 4×时间 / 8×空间 / Cz=16         │
                         └──────────────────┬────────────────────────────┘
@@ -43,7 +43,7 @@ video [B,3,T,H,W] ────► │ TinyCausalVAE: 4×时间 / 8×空间 / Cz=
 
 三个要点：
 
-- **VAE 怎么加**：在最前面只做 encoder，`video → self.vae.encode → z → flatten → video_proj`；默认冻结，可换成 Wan VAE 的 16 通道 latent。
+- **VAE 怎么加**：在最前面只做 encoder，`video → self.vae.encode → z → flatten → video_proj`；可换成 Wan VAE 的 16 通道 latent。是否冻结由训练参数 `--freeze-vae` 控制（用预训练 VAE 时建议冻结）。
 - **Transformer 怎么改**：三类 token 拼进同一个序列共用一套权重；用一张结构化的布尔 attention mask 控制可见性（video 只看 video；mask 可看 video 和 mask；instruction 看 video、mask 和因果的 instruction）。
 - **不需要 VAE decoder**：mask 由 `mask_head` 在 latent 网格上输出后 bilinear 插值到像素分辨率；decoder 只用于单独预训练 VAE 或可视化调试。
 

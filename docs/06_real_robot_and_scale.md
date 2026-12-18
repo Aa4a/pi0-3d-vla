@@ -55,7 +55,7 @@ latent 时间长度 = 1 + (T−1)//4
 latent 空间 = H//8 × W//8
 ```
 
-Wan VAE 的 latent 有 `latents_mean / latents_std`，adapter 默认把 latent 归一化后再送进 Transformer，解码前再反归一化。预训练 VAE 默认冻结，当作固定的视觉 tokenizer；不要一开始就微调它。
+Wan VAE 的 latent 有 `latents_mean / latents_std`，adapter 默认把 latent 归一化后再送进 Transformer，解码前再反归一化。预训练 VAE 建议冻结（`--freeze-vae`），当作固定的视觉 tokenizer；不要一开始就微调它。
 
 **token 数会爆**：toy 只有 `Nv=128`。例如 9 帧、480×480 → latent `3×60×60` → `Nv=10800`。自注意力的计算量随序列长度平方增长（`N=10800` 时 `N²` 上亿），再加上 `mask queries` 和 instruction，直接全注意力不现实。真实系统需要至少一种：
 
