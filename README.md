@@ -13,32 +13,46 @@
 终端 / 纯文本可读版：
 
 ```text
-                        ┌──────── 3D VAE Encoder（只作 tokenizer）────────┐
-video [B,3,T,H,W] ────► │ TinyCausalVAE: 4×时间 / 8×空间 / Cz=4          │
-（机器人手抓物体移动）   │ WanVAEAdapter: 4×时间 / 8×空间 / Cz=16         │
-                        └──────────────────┬────────────────────────────┘
+                    ┌──────── 3D VAE Encoder（只作 tokenizer）─────────┐
+video [B,3,T,H,W] ─►│ TinyCausalVAE: 4×时间 / 8×空间 / Cz=4            │
+（机器人手抓物体移动）│ WanVAEAdapter: 4×时间 / 8×空间 / Cz=16         │
+                    └──────────────────────┬───────────────────────────┘
                                            │ z [B,Cz,T',H',W']
-                                           ▼ flatten(T',H',W') + video_proj(Cz→d)
-                                          video_tokens [B,Nv,d] + video_pos_embed
-                                                    │
-                       ┌────────────────────────────┼────────────────────────────┐
-                       │                            │                            │
-                mask_queries [1,Nm,d]    instruction_tokens [B,L,d]              │
-                （可学习，H'×W' 个）      （token_embedding + pos）               │
-                       └────────────────────────────┼────────────────────────────┘
-                                                    ▼
-                     x = [ video_tokens | mask_queries | instruction_tokens ]
-                                                    │
-                                                    ▼
-                                   N × TransformerBlock（共享权重）
-                                   结构化 attention mask（见下表）
-                                      ┌─────────────┴──────────────┐
-                                      ▼                            ▼
-                            mask_hidden [B,Nm,d]      instruction_hidden [B,L,d]
-                                      │ mask_head d→1              │ lm_head d→V
-                                      ▼                            ▼
-                    [B,1,H',W'] → bilinear → [B,1,H,W]     [B,L,V] → next-token CE
-                               mask_logits                      instruction_logits
+                                           ▼ flatten(T',H',W') + Linear(Cz→d)
+                                  video_tokens [B,Nv,d] + video_pos_embed
+                                           │
+                     ┌─────────────────────┼─────────────────────┐
+                     │                     │                     │
+              mask_queries [1,Nm,d]  instruction_tokens [B,L,d]  │
+              （可学习，H'×W' 个）    （token_embedding + pos）  │
+                     └─────────────────────┼─────────────────────┘
+                                           ▼
+                x = [ video_tokens | mask_queries | instruction_tokens ]
+                                           │
+                                           ▼
+        ┌──────────────────────────────────────────────────────────────┐
+        │ TransformerBlock × N（共享权重，pre-norm）                   │
+        │                                                              │
+        │   x ─► RMSNorm ─► SelfAttention ─► + x                       │
+        │         一个 qkv Linear；Q/K/V 都来自同一个 x；              │
+        │         SDPA + structured bool mask                          │
+        │   x ─► RMSNorm ─► SwiGLU ─► + x                              │
+        │         Linear(d→2h) → SiLU(gate)×up → Linear(h→d)           │
+        └──────────────────────────────────────────────────────────────┘
+         联合 self-attention：一个 softmax；无独立 cross-attention 模块
+                                           │
+                             RMSNorm ── split mask / text
+                                  ┌────────┴────────┐
+                                  ▼                 ▼
+                       mask_hidden [B,Nm,d]   instruction_hidden [B,L,d]
+                                  │ mask_head d→1    │ lm_head d→V
+                                  ▼                 ▼
+                [B,1,H',W'] → bilinear → [B,1,H,W]   [B,L,V] → next-token CE
+                           mask_logits            instruction_logits
+
+       可见性（True=allowed）：video→video；
+                            mask→video+mask；text→video+mask+causal text
+       VAE decoder：不在本前向（只用于单独 VAE 预训练 / 调试）
 ```
 
 三个要点：
