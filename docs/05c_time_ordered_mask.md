@@ -94,3 +94,22 @@ refinement 头可以看：当前帧 RGB、CLEAR/原视频差分、邻帧变化�
 - 本仓库 v0.1 输出的是**最后一帧的一张目标区域 mask**（`[B,1,H,W]`），这不是笔误，是任务定义；
 - 要让 VAE latent 和这种逐帧 mask 配合：**先在时间上按 VAE 的压缩规律做 slot 聚合，再用逐帧 refinement（或时间 query）恢复帧级细节**；
 - 如果需要的是**连续动作**，mask 的时间顺序仍然不能直接变成动作顺序，动作要用独立的 action expert + flow matching 来产生。
+
+## 5. 时间顺序是谁提供的？因果卷积负责什么？
+
+不是“因果卷积创造了时间顺序”。更准确的分工是：
+
+| 组件 | 负责什么 | 不负责什么 |
+|---|---|---|
+| 5D tensor 的 `T` 维 | 保存输入帧的排列下标 0..T−1 | 不决定因果关系 |
+| `CausalConv3d` | 限制信息流：时间 t 的输出只能读 ≤t 的输入（左侧 pad `k−s`）；卷积核沿时间滑动也会使用局部相邻帧 | 不生成绝对时间戳，不把顺序告诉 Transformer |
+| 时间下采样（stride） | 决定压缩粒度与块对齐：tiny `z[t']` 对应到输入帧 `4t'+3` 的块（并带因果历史）；Wan 是 `1 + (T−1)//4` | 不天然提供位置编码 |
+| Transformer 的 `video_pos_embed` | 让 self-attention 区分第几个时空 token；展平顺序是 time→H→W | 不提供因果性 |
+| 文本的因果 attention mask 与位置编码 | 让指令有前后次序 | 与 VAE 卷积无关 |
+
+**要点：**
+
+- 如果去掉 `video_pos_embed` 并把 video token 顺序打乱，标准 self-attention 是置换等变的：它只看 token 集合，不知道“哪帧在前”。
+- `CausalConv3d` 的“因果”只是：**输出 t 不偷看未来帧**，因此可以做流式/分块编码；它和“Transformer 能否知道时间顺序”是两件事。
+- 逐帧 mask 模式里的时间顺序来自：`T'` 个 slot mask query 的顺序 + 时间上的插值/refiner（以及 `T` 帧目标的逐帧监听）；不是来自卷积本身。
+- 连续动作的顺序同样不是 VAE 因果卷积给的：它来自 `H` 个 action token 的排列/位置编码与 flow-matching 监督。
