@@ -131,7 +131,7 @@ Mask queries 之间允许双向 attention：它们共同组成一张 mask，需�
 
 你可能会问：为什么不像语义分割那样把 video tokens 解码回图，而要多加 query tokens？
 
-1. **对齐目标空间、而不是重建**：mask queries 在 latent 网格上初始化（`Nm=H'·W'` 个 query），每个 query 通过 cross-attention 汇总所有帧中与它有关的信息。模型可以直接学“目标在画面中的位置”，不受“当前物体在哪”的 feature 主导；
+1. **对齐目标空间、而不是重建**：mask queries 在 latent 网格上初始化（`Nm=H'·W'` 个 query），每个 query 在同一个联合 self-attention 里汇总所有帧中与它有关的信息（query 读 video 的 K/V，信息流上等价于 cross-attention；实现上没有独立 cross-attention 子层）。模型可以直接学“目标在画面中的位置”，不受“当前物体在哪”的 feature 主导；
 2. **解耦输出分辨率与编码器通道**：query 是 `d_model` 维，`mask_head` 是 `d→1`；即使换 VAE 隐通道数（4→16），也只需要改 `video_proj`，mask 头不变；
 3. **类比 SAM2/DETR 的 mask tokens / object queries**：你的字幕 mask 也是由 prompt tokens 经 cross-attention 汇聚图像信息产生的；这里的 mask queries 是**不依赖用户框 prompt 的可学习版本**——训练数据里已经告诉我们“目标在哪”，推理时不需要框；
 4. **两个输出共享一个 trunk**：mask query 和 text tokens 都从同一组视频 tokens 读取信息，视觉语义（颜色、物体身份、目标位置）只需学一份。

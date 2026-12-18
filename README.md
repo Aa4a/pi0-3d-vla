@@ -71,7 +71,7 @@ instruction_logits: [B, L, V]     # 自回归语言指令的 next-token logits�
 ## 模型结构（读完这一段就能看懂全仓库）
 
 1. **3D 视频 VAE**：把 `[B,3,T,H,W]` 编码成 `[B,Cz,T',H',W']`，再展平成 `Nv = T'·H'·W'` 个视频 token。默认压缩 `4×` 时间、`8×` 空间；在玩具数据上 `8×64×64 → 2×8×8`，`Cz=4`，所以 `Nv=128`。真实实验可以换成 Wan2.1 VAE 的 16 通道 latent（见 `wan_adapter.py`）。
-2. **Mask queries**：`Nm = H'·W'` 个**可学习的 query**（不是一个框 prompt）。它们通过 cross-attention 去读视频 latent token，然后每个 query 输出一个 mask logit，再双线性插值回原图分辨率。这和“视觉 token 作 memory、mask 侧用 query 去看它”的思路一致。
+2. **Mask queries**：`Nm = H'·W'` 个**可学习的 query**（不是一个框 prompt）。它们通过同一个联合 self-attention（joint self-attention）去读视频 latent token——信息流上相当于 query 对 video memory 的 cross-attention，但实现上没有独立的 cross-attention 子层（见下方“TransformerBlock 内部”）。然后每个 query 输出一个 mask logit，再双线性插值回原图分辨率。这和“视觉 token 作 memory、mask 侧用 query 去看它”的思路一致。
 3. **Instruction tokens**：`[BOS, w0, ..., w_{L-1}]` 嵌入后与视频 token、mask queries 拼进**同一个 Transformer**，用因果语言模型头逐词预测。
 4. **结构化 attention mask**：三种 token 放在同一序列里，但能看见谁有严格规则：
 
@@ -89,6 +89,32 @@ instruction_logits: [B, L, V]     # 自回归语言指令的 next-token logits�
    loss = (BCE + 0.5 × soft-Dice)(mask_logits, target_mask)
         + CrossEntropy(instruction_logits, next_tokens, ignore_index=-100)
    ```
+
+### TransformerBlock 内部：联合 self-attention，不是独立 cross-attention
+
+`TransformerBlock` 对**三类 token 一视同仁**，每个 block 只有一次 self-attention 加一次 MLP（pre-norm + residual）：
+
+```text
+x ──► RMSNorm ──► SelfAttention(q,k,v from 同一 x, structured bool mask) ──► + x
+  ──► RMSNorm ──► SwiGLU: Linear(d→2h) → SiLU(gate) × up → Linear(h→d) ──► + x
+```
+
+```python
+# SelfAttention：一个 qkv Linear 给整条序列的所有 token 生成 Q/K/V
+qkv = self.qkv(x).view(b, n, 3, n_heads, head_dim)
+q, k, v = qkv[:, :, 0], qkv[:, :, 1], qkv[:, :, 2]
+# attn_mask: [1,1,N,N] bool；True = 该 query 可以看该 key
+y = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+y = self.out(y.transpose(1, 2).reshape(b, n, d))
+```
+
+要点：
+
+- **一条序列，一个 QKV，一个 softmax**：`x = [video_tokens | mask_queries | instruction_tokens]`，Q/K/V 都来自同一个 `x`。所以它是 **joint self-attention（联合自注意力）**，不是 "self-attn 之后再来一个 cross-attn" 的 encoder-decoder 结构。
+- **可见性只靠布尔 mask**：`build_structured_attention_mask()` 给出 `[1,1,N,N]`，True 表示允许 attend。mask query 的 Q 可以看 video 的 K/V 和其他 mask query 的 K/V，但看不到 instruction 的 K/V；video 只看 video；instruction 看 video、mask，以及因果的 instruction。
+- **“等价于 cross-attention”是就信息流说的**：mask queries 当 query、video tokens 当 key/value，这一段注意力确实是 cross 的读法；但它是在同一张联合 attention 矩阵里被 mask 出来的子块，不是第二个 attention module，也没有另一套 QKV 参数。
+- **没有跨模态专用参数**：三类 token 共用同一个 block 的全部权重；位置编码只在输入层加一次，不在 block 内。
+- 一个 block 的顺序是 `RMSNorm → SelfAttention → residual → RMSNorm → SwiGLU → residual`；attention 的 `1/√d_k` 缩放、softmax、dropout 都在 `F.scaled_dot_product_attention` 内部完成。
 
 ## 快速开始
 

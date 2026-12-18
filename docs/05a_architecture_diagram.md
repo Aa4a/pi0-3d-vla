@@ -123,6 +123,23 @@ video [B, 3, T, H, W]
    - `lm_head: Linear(d, V)` 作用在 `h[:, Nv+Nm:]`，配合 next-token cross entropy。
 5. **可选规模改造**：`d_model`、层数、头数、MLP ratio 都在 `ModelConfig`，但块内部仍是 pre-norm `SelfAttention → SwiGLU`。v0.1 没有状态输入、没有 action tokens、没有 flow matching。
 
+### 3.1 TransformerBlock 内部：联合 self-attention
+
+每个 block 只有一次 self-attention 和一次 MLP，三类 token 一视同仁：
+
+```text
+x ─► RMSNorm ─► SelfAttention(q,k,v 都来自同一 x；结构化 bool mask) ─► + x
+  ─► RMSNorm ─► SwiGLU(Linear d→2h, SiLU(gate)×up, Linear h→d) ─► + x
+```
+
+关键代码事实（[transformer.py:44–56](<C:/Users/HJ01/Documents/deepseek-harness/default-workspace/pi0-3d-vla/src/pi0_3d_vla/transformer.py#L44-L56>)）：
+
+- 一个 `qkv = Linear(d, 3d)` 给整条 `[video | mask | instruction]` 序列生成 Q/K/V；
+- 只有一张 `[1,1,N,N]` 的布尔 `attn_mask` 传给 `F.scaled_dot_product_attention`，`True` 表示允许该 query 看该 key；
+- 没有独立的 `cross_attention` 模块。mask query 的 Q 读 video 的 K/V，在信息流上可以说“query 对 memory 的 cross-attention”，但它就是同一张联合 self-attention 矩阵里被 mask 出来的子块，所有 token 共用同一个 block 权重。
+
+因此正确叫法是 **联合 self-attention / joint self-attention**（带结构化的可见性 mask），不是“self-attention + cross-attention 两个子层”。
+
 ## 4. 要不要 VAE Decoder？
 
 **计算 mask 和 instruction 的前向不需要 decode。**
