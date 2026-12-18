@@ -69,6 +69,8 @@ VAE latent 和指令文本如何对齐、为什么用联合注意力：见 [05b�
 
 怎样把本仓库从单帧 mask 改造成逐帧 mask（含 slot 聚合、loss、refiner 的改造蓝图）：见 [05d：逐帧 mask 改造](docs/05d_temporal_mask_refactor.md)。
 
+现在模型到底在学什么（自然语言 instruction / 逐帧 mask / 连续 action 的区别与当前实现）：见 [05e：当前训练设置总览](docs/05e_current_training_setup.md)。
+
 ## 问题定义
 
 **输入**
