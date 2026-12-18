@@ -6,9 +6,48 @@
 
 > 说明：本仓库是 **π0-style** 的独立实现，不是 Physical Intelligence 官方 π0 的修改版，也没有复制官方权重或代码。v0.1 输出的“指令”是自然语言（language instruction），不是关节动作；低层 action expert / flow matching 在路线图中。
 
-![架构图](docs/assets/architecture.svg)
+## 架构总览
 
-> 架构三问（VAE 怎么加、Transformer 怎么改、要不要 VAE decoder）见 [架构图详解](docs/05a_architecture_diagram.md)。
+![pi0-3d-vla 架构图](docs/assets/architecture.svg)
+
+终端 / 纯文本可读版：
+
+```text
+                        ┌──────────── 冻结的 3D VAE Encoder ────────────┐
+video [B,3,T,H,W] ────► │ TinyCausalVAE: 4×时间 / 8×空间 / Cz=4          │
+（机器人手抓物体移动）   │ WanVAEAdapter: 4×时间 / 8×空间 / Cz=16         │
+                        └──────────────────┬────────────────────────────┘
+                                           │ z [B,Cz,T',H',W']
+                                           ▼ flatten(T',H',W') + video_proj(Cz→d)
+                                          video_tokens [B,Nv,d] + video_pos_embed
+                                                    │
+                       ┌────────────────────────────┼────────────────────────────┐
+                       │                            │                            │
+                mask_queries [1,Nm,d]    instruction_tokens [B,L,d]              │
+                （可学习，H'×W' 个）      （token_embedding + pos）               │
+                       └────────────────────────────┼────────────────────────────┘
+                                                    ▼
+                     x = [ video_tokens | mask_queries | instruction_tokens ]
+                                                    │
+                                                    ▼
+                                   N × TransformerBlock（共享权重）
+                                   结构化 attention mask（见下表）
+                                      ┌─────────────┴──────────────┐
+                                      ▼                            ▼
+                            mask_hidden [B,Nm,d]      instruction_hidden [B,L,d]
+                                      │ mask_head d→1              │ lm_head d→V
+                                      ▼                            ▼
+                    [B,1,H',W'] → bilinear → [B,1,H,W]     [B,L,V] → next-token CE
+                               mask_logits                      instruction_logits
+```
+
+三个要点：
+
+- **VAE 怎么加**：在最前面只做 encoder，`video → self.vae.encode → z → flatten → video_proj`；默认冻结，可换成 Wan VAE 的 16 通道 latent。
+- **Transformer 怎么改**：三类 token 拼进同一个序列共用一套权重；用一张结构化的布尔 attention mask 控制可见性（video 只看 video；mask 可看 video 和 mask；instruction 看 video、mask 和因果的 instruction）。
+- **不需要 VAE decoder**：mask 由 `mask_head` 在 latent 网格上输出后 bilinear 插值到像素分辨率；decoder 只用于单独预训练 VAE 或可视化调试。
+
+完整问答与形状推导见 [架构图详解](docs/05a_architecture_diagram.md) 和 [第 5 课](docs/05_forward_walkthrough.md)。
 
 ## 问题定义
 
