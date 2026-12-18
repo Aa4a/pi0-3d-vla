@@ -75,3 +75,35 @@ mask loss:     BCE + 0.5·softDice(mask_logits, target_mask)
 - 如果 vision 和 language 的宽度不同，或者视频 memory 不能参与 self-attention 更新，分开的 Q/K/V 两套模块也更合适。
 
 **结论**：当前选择是"先在一个统一序列里把三类 token 用 mask 控制可见性"，简单、统一、便于教学；真正的显式 word-frame 对齐和独立 cross-attn 留给以后的真实规模实验。
+
+## 6. 如果“指令”指连续动作（π0 的 action chunk），这套对齐还成立吗？
+
+**不成立。** 上面的对齐只适用于**离散文本 token**。v0.1 的 `instruction_logits [B,L,17]` 是自然语言词表上的分布；仓库里没有连续动作头。如果目标是像 π0 那样输出连续 action chunk（每个控制时刻的一串关节/夹爪值），VAE latent 和动作之间**没有一对一的时间对齐**，也不能直接复用 `token_embedding` / `lm_head` / cross-entropy。
+
+三个根本差异：
+
+1. **时间粒度不同**。toy `T=8 → T'=2`：一个 latent 时间槽覆盖 4 个输入帧；Wan VAE 下 `T=33 → T'=9`。而动作可能按 10/30/50 Hz 给出，action chunk 长度 H 由控制频率和预测时域决定，和 `T'` 没有固定关系。比如 2 个 latent 槽不可能与 8 个动作步逐项配对。
+2. **表示不同**。VAE latent 是视频的时空特征；动作是连续向量（如 7 维关节 + 夹爪）。它不是词表里的离散 id，`CrossEntropy` 和 `lm_head` 不适用。
+3. **因果关系不同**。当前 Transformer 的 video tokens 双向看完整段视频（offline 设定）。在线控制时，t 时刻的动作只能看 t 及之前的观测；需要把 video token 的时间可见性改成 causal，或另设 observation encoder。
+
+**正确的接法是 π0-style action expert + flow matching，而不是把动作塞进文本词表：**
+
+```text
+video tokens ──┐
+mask queries ──┼──►（共享/交叉注意力 memory）
+text tokens ───┤              ▲
+state tokens ──┘              │ 条件读取（conditioning）
+                              │
+             action queries A[0:H]   （H 个可学习 query，H 与 Nv 独立）
+                              │
+                    action expert：连续向量 + flow matching
+                    x_t = (1−t)·noise + t·action
+                    预测速度 v_θ(x_t, t, context) → MSE
+```
+
+- **action queries** 的长度 `H` 由预测时域决定，不需要等于 latent 槽数；每个 action query 读 video memory，这是"条件化"而不是"逐项对齐"。
+- 动作分支有自己的连续输出维度（如 7/14 维），用 flow matching / 回归训练；π0 还为 action expert 使用独立的专家权重，而不是和文本共用 `lm_head`。
+- 如果要让动作和视觉有更细的**时间局部性**：给 action query 加对应未来步的相对时间位置编码、用多尺度/per-frame 视觉特征，或在时间上对齐两边的步长；但 attention conditioning 本身不需要数学上的等长配对。
+- 若在线部署：video tokens 必须只能看过去帧，并且当前 state token 要作为输入；不能把"看完整段演示视频"的能力直接当成控制时的观测。
+
+所以如果你指的是连续动作指令：**你的判断是对的——当前 v0.1 的"joint self-attention → 文本词表"没有连续动作输出，也没有视频 latent 到动作的逐项对齐。** 连续动作需要单独设计 action expert（[第 7 课](07_research_roadmap.md) 的第一优先级），文本分支的对齐经验不能原样复用。
