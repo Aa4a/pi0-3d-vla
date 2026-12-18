@@ -8,6 +8,8 @@
 
 ![架构图](docs/assets/architecture.svg)
 
+> 架构三问（VAE 怎么加、Transformer 怎么改、要不要 VAE decoder）见 [架构图详解](docs/05a_architecture_diagram.md)。
+
 ## 问题定义
 
 **输入**

@@ -13,7 +13,7 @@
 
 > 3D 视频 VAE 把视频变成时空 latent tokens；这些 tokens 和可学习的 mask queries、指令 tokens 一起进入一个 Transformer。mask queries 通过 cross-attention 读视频记忆后输出目标 mask；指令 tokens 用因果语言建模输出文本。
 
-完整的 token 布局与可见性规则见 [README 的模型结构](../README.md#模型结构读完这一段就能看懂全仓库) 和 [第 3 课](03_pi0_to_video_vla.md)。
+先看：[架构图详解](05a_architecture_diagram.md)（VAE 怎么加、Transformer 怎么改、要不要 VAE decoder）。完整的 token 布局与可见性规则见 [README 的模型结构](../README.md#模型结构读完这一段就能看懂全仓库) 和 [第 3 课](03_pi0_to_video_vla.md)。
 
 ## 8 课路线
 
