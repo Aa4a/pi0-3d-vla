@@ -67,6 +67,8 @@ VAE latent 和指令文本如何对齐、为什么用联合注意力：见 [05b�
 
 去字幕 mask 是逐帧、有时间顺序的——它和 VAE latent、连续动作如何对齐：见 [05c：时间有序的 mask](docs/05c_time_ordered_mask.md)。
 
+怎样把本仓库从单帧 mask 改造成逐帧 mask（含 slot 聚合、loss、refiner 的改造蓝图）：见 [05d：逐帧 mask 改造](docs/05d_temporal_mask_refactor.md)。
+
 ## 问题定义
 
 **输入**
