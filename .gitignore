@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+.tmp/
+
+# Experiment outputs (weights / logs / datasets should not live in git)
+runs/
+checkpoints/
+wandb/
+*.pt
+*.pth
+*.ckpt
+*.npz
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Keep the small demo shown in the README
+!artifacts/demo_prediction.png

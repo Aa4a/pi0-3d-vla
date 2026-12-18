@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pi0-3d-vla"
+version = "0.1.0"
+description = "Teaching reference: a pi0-style 3D video VLA with a target-space mask head and a language instruction head."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Aa4a" }]
+keywords = ["robotics", "vision-language-action", "pi0", "video-vae", "manipulation"]
+dependencies = [
+    "torch>=2.2",
+    "numpy>=1.24",
+    "Pillow>=10",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+wan = ["diffusers>=0.33", "transformers>=4.53", "accelerate"]
+
+[project.scripts]
+pi0-vla-train = "pi0_3d_vla.train:main"
+pi0-vla-infer = "pi0_3d_vla.infer:main"
+pi0-vae-train = "pi0_3d_vla.train_vae:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
