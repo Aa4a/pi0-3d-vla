@@ -85,29 +85,41 @@ def build_structured_attention_mask(
     n_mask: int,
     n_instruction: int,
     device: torch.device | None = None,
+    *,
+    n_prompt: int = 0,
 ) -> torch.Tensor:
     """Build the [1, 1, N, N] additive-free boolean mask for our token layout.
 
-    Token order is ``[video latents | mask queries | instruction prefix]``.
+    Token order is ``[prompt | video latents | mask queries | instruction]``
+    when ``n_prompt > 0`` (otherwise the v0.1 ``[video | mask | instruction]``
+    layout is unchanged).
     ``True`` means "this query may attend to this key".
 
+    * prompt tokens see prompt + video (bidirectional) and never see mask or
+      instruction; prompt is an input, so this is not a label leak;
     * video tokens only see video tokens (bidirectional);
-    * mask queries see video tokens and other mask queries, never text;
-    * instruction tokens see video, mask tokens and *past/current* instructions
-      (causal language-model attention).
+    * mask queries see prompt, video tokens and other mask queries, never
+      instruction tokens;
+    * instruction tokens see prompt, video, mask tokens and *past/current*
+      instructions (causal language-model attention).
 
     This block structure is the core "transformer modification" of the project:
-    the two output queries read a shared video memory, but they cannot leak into
-    each other where that would make training trivially inconsistent.
+    the prompt-conditioned mask branch and the plan branch read the same video
+    memory, but cannot leak the answer into the mask branch.
     """
-    total = n_video + n_mask + n_instruction
+    total = n_prompt + n_video + n_mask + n_instruction
     allowed = torch.zeros(total, total, dtype=torch.bool, device=device)
-    v = slice(0, n_video)
-    m = slice(n_video, n_video + n_mask)
-    i = slice(n_video + n_mask, total)
+    p = slice(0, n_prompt)
+    v = slice(n_prompt, n_prompt + n_video)
+    m = slice(n_prompt + n_video, n_prompt + n_video + n_mask)
+    i = slice(n_prompt + n_video + n_mask, total)
+    allowed[p, p] = True
+    allowed[p, v] = True
     allowed[v, v] = True
+    allowed[m, p] = True
     allowed[m, v] = True
     allowed[m, m] = True
+    allowed[i, p] = True
     allowed[i, v] = True
     allowed[i, m] = True
     allowed[i, i] = torch.tril(torch.ones(n_instruction, n_instruction, dtype=torch.bool, device=device))

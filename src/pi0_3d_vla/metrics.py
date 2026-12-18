@@ -77,7 +77,10 @@ def evaluate_vla(
             mask = batch["mask"].to(device)
             input_ids = batch["input_ids"].to(device)
             labels = batch["labels"].to(device)
-            outputs = model(video, input_ids)
+            prompt_ids = batch.get("prompt_ids")
+            if prompt_ids is not None:
+                prompt_ids = prompt_ids.to(device)
+            outputs = model(video, input_ids, prompt_ids=prompt_ids)
             _, parts = vla_loss(outputs, mask, labels)
             batch_size = video.shape[0]
             count += batch_size
@@ -129,7 +132,12 @@ def evaluate_generation(
             sample = dataset[index]
             video = sample["video"].unsqueeze(0).to(device)
             mask = sample["mask"].unsqueeze(0).to(device)
-            generated = model.generate(video, max_new_tokens=max_new_tokens)
+            prompt_ids = sample.get("prompt_ids")
+            if prompt_ids is not None:
+                prompt_ids = prompt_ids.unsqueeze(0).to(device)
+            generated = model.generate(
+                video, max_new_tokens=max_new_tokens, prompt_ids=prompt_ids
+            )
             ids = generated["instruction_ids"][0].detach().cpu().tolist()
             prediction = model.vocab.decode(ids)
             iou, dice = hard_mask_scores(generated["mask_logits"], mask)

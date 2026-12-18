@@ -25,6 +25,7 @@ from .vocab import (
     VERB_PREP,
     Vocab,
     instruction_for,
+    toy_plan_vocab,
     toy_vocab,
 )
 
@@ -99,6 +100,7 @@ def render_sample(
     half_pad = PAD_SIZE // 2
     gx, gy = goal
     frames_uint8: list[np.ndarray] = []
+    object_masks: list[np.ndarray] = []
     for t in range(frames):
         u = t / (frames - 1)
         smooth = u * u * (3.0 - 2.0 * u)
@@ -120,12 +122,16 @@ def render_sample(
         # Object in front of the pad and between the fingers.
         _fill_rect(image, cx - half_obj, cy - half_obj, cx + half_obj, cy + half_obj, COLOR_RGB[object_color])
         frames_uint8.append(image)
+        object_mask = np.zeros((image_size, image_size), dtype=np.float32)
+        object_mask[cy - half_obj : cy + half_obj, cx - half_obj : cx + half_obj] = 1.0
+        object_masks.append(object_mask)
 
     mask = np.zeros((image_size, image_size), dtype=np.float32)
     mask[gy - half_pad : gy + half_pad, gx - half_pad : gx + half_pad] = 1.0
     return {
         "video": np.stack(frames_uint8, axis=0),
         "mask": mask,
+        "object_masks": np.stack(object_masks, axis=0),
         "instruction": instruction,
         "object_color": object_color,
         "goal_color": goal_color,
@@ -203,6 +209,109 @@ class SyntheticVideoDataset(Dataset):
         }
 
 
+class PlanSyntheticDataset(Dataset):
+    """Prompt-conditioned timed-plan toy dataset.
+
+    Training item fields:
+      video       [3,T,H,W]
+      prompt_ids  [P]       BOS + "pick up the {color} block"
+      input_ids   [L]       timed-plan prefix tokens
+      labels      [L]       next-token targets (shifted input_ids)
+      mask        [T,1,H,W] per-frame moving-object mask
+      instruction str       readable plan text (without time tokens)
+      prompt      str
+
+    The timed plan token format is::
+
+      [BOS] (<step> <t_start> <t_end> action words...)* [EOS]
+
+    End times are exclusive frame indices (``<tT>`` is allowed).
+    """
+
+    def __init__(
+        self,
+        num_samples: int = 256,
+        *,
+        seed: int = 0,
+        frames: int = 8,
+        image_size: int = 64,
+        vocab: Vocab | None = None,
+        max_instruction_tokens: int = 64,
+    ) -> None:
+        self.num_samples = int(num_samples)
+        self.seed = int(seed)
+        self.frames = int(frames)
+        self.image_size = int(image_size)
+        self.vocab = vocab or toy_plan_vocab(self.frames)
+        self.max_instruction_tokens = int(max_instruction_tokens)
+        if self.frames < 4:
+            raise ValueError("PlanSyntheticDataset needs at least 4 frames")
+
+    def __len__(self) -> int:
+        return self.num_samples
+
+    def _steps(self, raw: dict[str, Any]) -> list[tuple[int, int, str]]:
+        cuts = [int(round(self.frames * k / 4)) for k in range(5)]
+        if len(set(cuts)) != 5:
+            raise ValueError("frames must allow four non-empty plan intervals")
+        color = raw["object_color"]
+        goal = raw["goal_color"]
+        return [
+            (cuts[0], cuts[1], f"reach the {color} block"),
+            (cuts[1], cuts[2], "close the gripper"),
+            (cuts[2], cuts[3], f"lift the {color} block"),
+            (cuts[3], cuts[4], f"put the {color} block on the {goal} pad"),
+        ]
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        if index < 0:
+            index += self.num_samples
+        if not 0 <= index < self.num_samples:
+            raise IndexError(index)
+        raw = render_sample(
+            index, seed=self.seed, frames=self.frames, image_size=self.image_size
+        )
+        video = torch.from_numpy(raw["video"]).permute(0, 3, 1, 2).float()
+        video = video.div(127.5).sub(1.0)
+        mask = torch.from_numpy(raw["object_masks"]).unsqueeze(1)  # [T,1,H,W]
+
+        prompt_text = f"pick up the {raw['object_color']} block"
+        prompt_ids = torch.tensor(
+            [self.vocab.bos_id, *self.vocab.encode(prompt_text)], dtype=torch.long
+        )
+
+        step_token = self.vocab.stoi["<step>"]
+        tokens = [self.vocab.bos_id]
+        plan_text: list[str] = []
+        for start, end, text in self._steps(raw):
+            tokens.extend(
+                [
+                    step_token,
+                    self.vocab.stoi[f"<t{start}>"],
+                    self.vocab.stoi[f"<t{end}>"],
+                    *self.vocab.encode(text),
+                ]
+            )
+            plan_text.append(text)
+        tokens.append(self.vocab.eos_id)
+        if len(tokens) - 1 > self.max_instruction_tokens:
+            raise ValueError(
+                f"plan needs {len(tokens) - 1} prefix tokens, "
+                f"max_instruction_tokens={self.max_instruction_tokens}"
+            )
+        input_ids = torch.tensor(tokens[:-1], dtype=torch.long)
+        labels = torch.tensor(tokens[1:], dtype=torch.long)
+        return {
+            "video": video,
+            "mask": mask,
+            "prompt_ids": prompt_ids,
+            "input_ids": input_ids,
+            "labels": labels,
+            "instruction": " ".join(plan_text),
+            "prompt": prompt_text,
+        }
+
+
 def collate_samples(batch: list[dict[str, Any]]) -> dict[str, Any]:
     """Pad variable-length instructions and stack the fixed-shape tensors."""
     if not batch:
@@ -215,10 +324,20 @@ def collate_samples(batch: list[dict[str, Any]]) -> dict[str, Any]:
         length = len(item["input_ids"])
         input_ids[row, :length] = item["input_ids"]
         labels[row, :length] = item["labels"]
-    return {
+    result = {
         "video": torch.stack([item["video"] for item in batch]),
         "mask": torch.stack([item["mask"] for item in batch]),
         "input_ids": input_ids,
         "labels": labels,
         "instruction": [item["instruction"] for item in batch],
     }
+    if "prompt_ids" in batch[0]:
+        max_prompt = max(len(item["prompt_ids"]) for item in batch)
+        prompt_ids = torch.full(
+            (len(batch), max_prompt), vocab_pad_id, dtype=torch.long
+        )
+        for row, item in enumerate(batch):
+            length = len(item["prompt_ids"])
+            prompt_ids[row, :length] = item["prompt_ids"]
+        result["prompt_ids"] = prompt_ids
+    return result

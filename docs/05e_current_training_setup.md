@@ -1,5 +1,7 @@
 # 05e：现在 pi0-3d-vla 到底在学什么？——一页总览
 
+> 更新：新增的 prompt-conditioned timed-plan 任务（`--task plan`，video + prompt → timed plan + per-frame mask）见 [05f](05f_prompt_conditioned_plan.md)。本页其余部分描述默认的 v0.1 caption 任务与逐帧 mask 选项，仍然有效。
+
 先把三个容易混的东西分开：
 
 1. **自然语言 instruction**（例如 `put the red block on the blue pad`）：离散词序列；

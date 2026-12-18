@@ -6,6 +6,8 @@
 
 > 说明：本仓库是 **π0-style** 的独立实现，不是 Physical Intelligence 官方 π0 的修改版，也没有复制官方权重或代码。v0.1 输出的“指令”是自然语言（language instruction），不是关节动作；低层 action expert / flow matching 在路线图中。
 
+> **新任务模式（`--task plan`）**：输入 `3D 视频 + 自然语言 prompt`（例如 `pick up the red block` / 把瓶子拿起来），输出**带时间的每步动作指令（timed plan）**和**逐帧 mask** `[B,T,1,H,W]`。见 [05f：prompt-conditioned timed plan](docs/05f_prompt_conditioned_plan.md)。
+
 ## 架构总览
 
 ![pi0-3d-vla 架构图](docs/assets/architecture.svg)
@@ -70,6 +72,8 @@ VAE latent 和指令文本如何对齐、为什么用联合注意力：见 [05b�
 怎样把本仓库从单帧 mask 改造成逐帧 mask（含 slot 聚合、loss、refiner 的改造蓝图）：见 [05d：逐帧 mask 改造](docs/05d_temporal_mask_refactor.md)。
 
 现在模型到底在学什么（自然语言 instruction / 逐帧 mask / 连续 action 的区别与当前实现）：见 [05e：当前训练设置总览](docs/05e_current_training_setup.md)。
+
+新任务：video + prompt → timed plan + per-frame mask：见 [05f：prompt-conditioned timed plan](docs/05f_prompt_conditioned_plan.md)。
 
 ## 问题定义
 
@@ -155,6 +159,36 @@ cfg = ModelConfig(vocab_size=len(vocab), temporal_mask=True, temporal_refiner=Tr
 - `losses.mask_loss_terms` / `metrics.hard_mask_scores` 都接受 5D `[B,T,1,H,W]` 输入；`SyntheticVideoDataset(temporal_mask=True)` 会返回 `[T,1,H,W]` 的目标（toy 目标垫在时间上不变，只是把目标扩展到每一帧；真实逐帧数据请提供逐帧标签）；
 - 训练 CLI 加 `--temporal-mask`，并可选 `--temporal-refiner`。`infer` 会自动读取 checkpoint 的 `temporal_mask` 配置。
 
+### Prompt-conditioned timed plan 模式（`--task plan`）
+
+输入增加自然语言 prompt，输出改为**带时间的每步动作指令** + **逐帧 mask**：
+
+```text
+token 序列: [ prompt_tokens | video_tokens | mask_queries | plan_tokens ]
+
+plan 格式: [BOS]
+  <step> <t0> <t2> reach the red block
+  <step> <t2> <t4> close the gripper
+  <step> <t4> <t6> lift the red block
+  <step> <t6> <t8> put the red block on the blue pad
+[EOS]
+```
+
+可见性（比 v0.1 多一列 prompt）：
+
+| Query ＼ Key | prompt | video | mask | plan |
+|---|---|---|---|---|
+| prompt | ✅ 双向 | ✅ | ❌ | ❌ |
+| video | ❌ | ✅ 双向 | ❌ | ❌ |
+| mask | ✅ | ✅ | ✅ 双向 | ❌ |
+| plan | ✅ | ✅ | ✅ | ✅ 因果 |
+
+- `ModelConfig(prompt_conditioned=True)` 增加 `prompt_pos_embed`；`forward(video, plan_input_ids, prompt_ids=prompt_ids)`，`generate(video, prompt_ids=...)`。
+- prompt 是输入，不计语言 loss；plan tokens（含 `<t_s> <t_e>` 时间 token）用 next-token CE；mask 用逐帧 BCE + soft Dice。
+- `--task plan` 自动启用 `temporal_mask=True`、`prompt_conditioned=True`，使用 `PlanSyntheticDataset` 和 `toy_plan_vocab(max_frames)`；`--temporal-refiner` 可选。
+- toy 的 prompt 为 `pick up the {color} block`，四步 plan 固定为 reach → close gripper → lift → put；逐帧 mask 是**运动物体**的像素区域。真实数据按 [05f](docs/05f_prompt_conditioned_plan.md) 的 schema 标注。
+- 这仍然是**离散的带时间步骤指令**，不是连续关节 action chunk。
+
 ## 快速开始
 
 > 本仓库写作用于教学，**不要求你当前这台机器有 5090**。玩具模型只有约几 M 参数，纯 CPU 可以跑通；真实 Wan / π0 权重才需要大显存。下面的命令在任意装有 PyTorch 的 Linux / Windows / Colab / GitHub Actions 上执行。
@@ -173,6 +207,10 @@ python -m pi0_3d_vla.train --steps 300 --batch-size 16 --out runs/tiny
 
 # 4) 用刚训练好的 checkpoint 预测一个验证集样本，并保存可视化图
 python -m pi0_3d_vla.infer --checkpoint runs/tiny/checkpoint.pt --data-seed 9000 --index 0 --out artifacts/demo_prediction.png
+
+# 5) 新任务：video + prompt -> 带时间的每步动作指令 + 逐帧 mask
+python -m pi0_3d_vla.train --task plan --steps 300 --batch-size 16 --out runs/tiny_plan
+python -m pi0_3d_vla.infer --checkpoint runs/tiny_plan/checkpoint.pt --out artifacts/plan_demo.png
 ```
 
 可选：先预训练 tiny VAE，再冻结它训练 VLA：

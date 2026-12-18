@@ -13,6 +13,8 @@ SPECIAL_TOKENS = ("<pad>", "<bos>", "<eos>", "<unk>")
 COLOR_NAMES = ("red", "blue", "green", "yellow")
 # Each verb is paired with a preposition that keeps the toy sentence grammatical.
 VERB_PREP = (("put", "on"), ("place", "on"), ("move", "to"), ("carry", "to"))
+# Extra words used by the prompt-conditioned timed-plan toy task.
+PLAN_WORDS = ("close", "gripper", "lift", "pick", "reach", "up")
 
 
 def instruction_for(obj_color: str, goal_color: str, verb: str, prep: str) -> str:
@@ -31,11 +33,17 @@ def all_instruction_words() -> set[str]:
 class Vocab:
     """Bidirectional word <-> id mapping with four reserved special tokens."""
 
-    def __init__(self, tokens: Sequence[str]) -> None:
+    def __init__(
+        self, tokens: Sequence[str], *, special_tokens: Sequence[str] = SPECIAL_TOKENS
+    ) -> None:
         self.itos = list(tokens)
         if len(set(self.itos)) != len(self.itos):
             raise ValueError("vocab contains duplicate tokens")
         self.stoi = {token: index for index, token in enumerate(self.itos)}
+        self.special_tokens = set(special_tokens)
+        missing = self.special_tokens - set(self.itos)
+        if missing:
+            raise ValueError(f"special tokens are not in the vocabulary: {sorted(missing)}")
 
     def __len__(self) -> int:
         return len(self.itos)
@@ -66,17 +74,34 @@ class Vocab:
 
     def decode(self, ids: Iterable[int], *, stop_at_eos: bool = True) -> str:
         words: list[str] = []
-        specials = set(SPECIAL_TOKENS)
         for token_id in ids:
             token_id = int(token_id)
             token = self.itos[token_id]
             if token == "<eos>" and stop_at_eos:
                 break
-            if token not in specials:
-                words.append(token)
+            if token in self.special_tokens:
+                continue
+            words.append(token)
         return " ".join(words)
 
 
 def toy_vocab() -> Vocab:
     """Deterministic vocabulary containing all words of the toy task."""
     return Vocab(SPECIAL_TOKENS + tuple(sorted(all_instruction_words())))
+
+
+def toy_plan_vocab(max_frames: int = 8) -> Vocab:
+    """Vocabulary for the prompt-conditioned timed-plan task.
+
+    Adds ``<step>`` and discrete time tokens ``<t0> ... <t{max_frames}>``
+    (end times are exclusive, so the last token is ``<tT>``).
+    """
+    if max_frames < 1:
+        raise ValueError("max_frames must be >= 1")
+    time_tokens = tuple(f"<t{i}>" for i in range(max_frames + 1))
+    extra_specials = ("<step>",) + time_tokens
+    words = sorted(all_instruction_words() | set(PLAN_WORDS))
+    return Vocab(
+        SPECIAL_TOKENS + extra_specials + words,
+        special_tokens=SPECIAL_TOKENS + extra_specials,
+    )

@@ -74,6 +74,12 @@ class Pi0VideoVLA(nn.Module):
         self.instruction_pos_embed = nn.Parameter(
             torch.zeros(1, config.max_instruction_tokens, d)
         )
+        self.prompt_conditioned = bool(config.prompt_conditioned)
+        self.prompt_pos_embed: nn.Parameter | None = (
+            nn.Parameter(torch.zeros(1, config.max_prompt_tokens, d))
+            if self.prompt_conditioned
+            else None
+        )
         self.blocks = nn.ModuleList(
             [
                 TransformerBlock(
@@ -105,6 +111,8 @@ class Pi0VideoVLA(nn.Module):
         # Mask queries start near zero; cross-attention learns where to look.
         nn.init.normal_(self.mask_queries, mean=0.0, std=0.02)
         nn.init.trunc_normal_(self.instruction_pos_embed, std=0.02)
+        if self.prompt_pos_embed is not None:
+            nn.init.trunc_normal_(self.prompt_pos_embed, std=0.02)
         with torch.no_grad():
             self.token_embedding.weight[self.vocab.pad_id].zero_()
 
@@ -148,6 +156,7 @@ class Pi0VideoVLA(nn.Module):
         video: torch.Tensor,
         input_ids: torch.Tensor,
         *,
+        prompt_ids: torch.Tensor | None = None,
         return_aux: bool = False,
     ) -> dict[str, torch.Tensor]:
         """Run the VLA.
@@ -158,6 +167,10 @@ class Pi0VideoVLA(nn.Module):
             input_ids: long tensor [B, L] containing the instruction prefix.
                 Training uses ``[BOS, w0, ..., w_{L-2}]`` and predicts the next
                 tokens with the returned ``instruction_logits`` [B, L, V].
+                In prompt-conditioned plan mode this is the timed plan prefix.
+            prompt_ids: optional long tensor [B, P] for the natural-language
+                task prompt (e.g. "pick up the red block").  Required when
+                ``ModelConfig.prompt_conditioned`` is True.
 
         Returns:
             ``mask_logits`` [B, 1, H, W] by default (one mask for the last
@@ -182,6 +195,21 @@ class Pi0VideoVLA(nn.Module):
             raise ValueError(
                 f"instruction prefix length {seq_len} must be in [1, {cfg.max_instruction_tokens}]"
             )
+        if self.prompt_conditioned and prompt_ids is None:
+            raise ValueError("prompt_ids is required for a prompt-conditioned model")
+        prompt_len = 0
+        if prompt_ids is not None:
+            if not self.prompt_conditioned:
+                raise ValueError("prompt_ids given but config.prompt_conditioned is False")
+            if prompt_ids.ndim != 2 or prompt_ids.shape[0] != b:
+                raise ValueError(
+                    "prompt_ids must be [B, P] with the same batch size as video"
+                )
+            prompt_len = prompt_ids.shape[1]
+            if prompt_len < 1 or prompt_len > cfg.max_prompt_tokens:
+                raise ValueError(
+                    f"prompt length {prompt_len} must be in [1, {cfg.max_prompt_tokens}]"
+                )
 
         z = self._encode_video(video)
         # [B, C, T', H', W'] -> [B, T'*H'*W', C], t-major / h / w order.
@@ -191,15 +219,21 @@ class Pi0VideoVLA(nn.Module):
         instruction_tokens = self.token_embedding(input_ids)
         instruction_tokens = instruction_tokens + self.instruction_pos_embed[:, :seq_len]
 
-        x = torch.cat((video_tokens, mask_tokens, instruction_tokens), dim=1)
+        parts = [video_tokens, mask_tokens, instruction_tokens]
+        if prompt_ids is not None:
+            prompt_tokens = self.token_embedding(prompt_ids)
+            prompt_tokens = prompt_tokens + self.prompt_pos_embed[:, :prompt_len]
+            parts.insert(0, prompt_tokens)
+        x = torch.cat(tuple(parts), dim=1)
         attn_mask = build_structured_attention_mask(
-            self.n_video_tokens, self.n_mask_tokens, seq_len, device=video.device
+            self.n_video_tokens, self.n_mask_tokens, seq_len,
+            device=video.device, n_prompt=prompt_len,
         )
         for block in self.blocks:
             x = block(x, attn_mask)
         x = self.norm(x)
 
-        video_end = self.n_video_tokens
+        video_end = prompt_len + self.n_video_tokens
         mask_end = video_end + self.n_mask_tokens
         mask_hidden = x[:, video_end:mask_end]
         instruction_hidden = x[:, mask_end:]
@@ -243,18 +277,22 @@ class Pi0VideoVLA(nn.Module):
         self,
         video: torch.Tensor,
         max_new_tokens: int | None = None,
+        *,
+        prompt_ids: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
-        """Greedy autoregressive instruction decoding + target mask prediction.
+        """Greedy autoregressive instruction/plan decoding + mask prediction.
 
         The mask is produced on every forward pass and is independent of the
-        generated instruction (mask queries cannot attend to text), so the
-        returned ``mask_logits`` from the final pass is also the first pass's
-        target-space mask.
+        generated instruction/plan (mask queries cannot attend to instruction
+        tokens), so the returned ``mask_logits`` from the final pass is also
+        the first pass's mask.
 
         Args:
             video: [B,3,T,H,W].
             max_new_tokens: defaults to the largest prefix the position table
                 allows (``max_instruction_tokens - 1``, including EOS).
+            prompt_ids: optional [B,P] natural-language prompt.  Required for
+                a model configured with ``prompt_conditioned=True``.
 
         Returns:
             ``mask_logits`` [B,1,H,W] (or [B,T,1,H,W] with
@@ -263,6 +301,8 @@ class Pi0VideoVLA(nn.Module):
         """
         if video.ndim == 4:
             video = video.unsqueeze(0)
+        if prompt_ids is not None and prompt_ids.ndim == 1:
+            prompt_ids = prompt_ids.unsqueeze(0)
         allowed = self.config.max_instruction_tokens - 1
         if max_new_tokens is None:
             max_new_tokens = allowed
@@ -280,7 +320,7 @@ class Pi0VideoVLA(nn.Module):
             finished = torch.zeros(b, dtype=torch.bool, device=device)
             last_out: dict[str, torch.Tensor] | None = None
             for _ in range(max_new_tokens):
-                last_out = self.forward(video, ids)
+                last_out = self.forward(video, ids, prompt_ids=prompt_ids)
                 logits = last_out["instruction_logits"][:, -1, :].clone()
                 # Special tokens are never generation targets (EOS is handled
                 # separately below).  <pad> is a trainer-only artifact.

@@ -59,6 +59,10 @@ class ModelConfig:
     # Optional zero-initialized per-frame residual refiner on top of the slot
     # mask (takes per-frame RGB + frame difference + slot prior).
     temporal_refiner: bool = False
+    # Prompt-conditioned plan mode: an extra natural-language prompt prefix
+    # (e.g. "pick up the red block") conditions both mask and timed plan.
+    prompt_conditioned: bool = False
+    max_prompt_tokens: int = 16
 
     def __post_init__(self) -> None:
         if self.d_model % self.n_heads != 0:
@@ -67,6 +71,8 @@ class ModelConfig:
             raise ValueError("max_instruction_tokens must be at least 2 (BOS + one token)")
         if self.temporal_refiner and not self.temporal_mask:
             raise ValueError("temporal_refiner requires temporal_mask=True")
+        if self.max_prompt_tokens < 2:
+            raise ValueError("max_prompt_tokens must be at least 2")
         # Divisibility is checked by the selected VAE backend.  TinyCausalVAE
         # needs T divisible by 4 and H/W divisible by 8; Wan needs T = 4n+1
         # (e.g. 9, 17, 33) and H/W divisible by 8.
@@ -90,7 +96,11 @@ class ModelConfig:
 
 
 def tiny_debug_config(
-    vocab_size: int, *, temporal_mask: bool = False, temporal_refiner: bool = False
+    vocab_size: int,
+    *,
+    temporal_mask: bool = False,
+    temporal_refiner: bool = False,
+    prompt_conditioned: bool = False,
 ) -> ModelConfig:
     """A very small configuration used by the unit tests and CPU smoke checks."""
 
@@ -106,4 +116,5 @@ def tiny_debug_config(
         vae=VAEConfig(base_channels=8, latent_channels=2),
         temporal_mask=temporal_mask,
         temporal_refiner=temporal_refiner,
+        prompt_conditioned=prompt_conditioned,
     )

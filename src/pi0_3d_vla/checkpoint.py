@@ -10,7 +10,7 @@ import torch
 from .config import ModelConfig, VAEConfig
 from .model import Pi0VideoVLA
 from .vae import TinyCausalVAE
-from .vocab import Vocab
+from .vocab import SPECIAL_TOKENS, Vocab
 
 FORMAT_VERSION = 1
 
@@ -28,6 +28,7 @@ def save_checkpoint(
         "format_version": FORMAT_VERSION,
         "model_config": model.config.to_dict(),
         "vocab": list(model.vocab.itos),
+        "vocab_special_tokens": sorted(model.vocab.special_tokens),
         "state_dict": {key: value.detach().cpu() for key, value in model.state_dict().items()},
         "step": int(step),
         "metrics": metrics or {},
@@ -44,7 +45,8 @@ def load_checkpoint(path: str | Path, map_location: str | torch.device = "cpu") 
     if payload.get("format_version") != FORMAT_VERSION:
         raise ValueError(f"unsupported checkpoint format: {payload.get('format_version')!r}")
     config = ModelConfig.from_dict(payload["model_config"])
-    vocab = Vocab(payload["vocab"])
+    special_tokens = payload.get("vocab_special_tokens", SPECIAL_TOKENS)
+    vocab = Vocab(payload["vocab"], special_tokens=special_tokens)
     model = Pi0VideoVLA(config, vocab)
     model.load_state_dict(payload["state_dict"], strict=True)
     model.to(map_location)

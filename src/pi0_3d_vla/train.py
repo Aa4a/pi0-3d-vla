@@ -28,8 +28,8 @@ from .config import ModelConfig
 from .losses import vla_loss
 from .metrics import evaluate_generation, evaluate_vla
 from .model import Pi0VideoVLA
-from .synthetic import SyntheticVideoDataset, collate_samples
-from .vocab import toy_vocab
+from .synthetic import PlanSyntheticDataset, SyntheticVideoDataset, collate_samples
+from .vocab import toy_plan_vocab, toy_vocab
 
 
 def resolve_device(name: str) -> torch.device:
@@ -78,6 +78,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--val-seed", type=int, default=9000)
     parser.add_argument("--out", type=str, default="runs/tiny")
     parser.add_argument("--device", type=str, default="auto")
+    parser.add_argument(
+        "--task", choices=("caption", "plan"), default="caption",
+        help="caption: video -> instruction + mask (v0.1); "
+             "plan: video + natural-language prompt -> timed step plan + per-frame mask",
+    )
     parser.add_argument("--log-every", type=int, default=20)
     parser.add_argument("--eval-every", type=int, default=100)
     parser.add_argument("--eval-batches", type=int, default=8)
@@ -109,12 +114,22 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    vocab = toy_vocab()
-    config = ModelConfig(
-        vocab_size=len(vocab),
-        temporal_mask=args.temporal_mask,
-        temporal_refiner=args.temporal_refiner,
-    )
+    if args.task == "plan":
+        vocab = toy_plan_vocab(8)
+        config = ModelConfig(
+            vocab_size=len(vocab),
+            temporal_mask=True,
+            temporal_refiner=args.temporal_refiner,
+            prompt_conditioned=True,
+            max_instruction_tokens=64,
+        )
+    else:
+        vocab = toy_vocab()
+        config = ModelConfig(
+            vocab_size=len(vocab),
+            temporal_mask=args.temporal_mask,
+            temporal_refiner=args.temporal_refiner,
+        )
     model = Pi0VideoVLA(config, vocab)
     if args.vae_checkpoint:
         vae, _ = load_vae_checkpoint(args.vae_checkpoint, map_location="cpu")
@@ -126,24 +141,42 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     model.set_vae_trainable(not args.freeze_vae)
     model.to(device)
 
-    train_ds = SyntheticVideoDataset(
-        args.train_samples,
-        seed=args.data_seed,
-        frames=config.max_frames,
-        image_size=config.image_size,
-        vocab=vocab,
-        max_instruction_tokens=config.max_instruction_tokens,
-        temporal_mask=config.temporal_mask,
-    )
-    val_ds = SyntheticVideoDataset(
-        args.val_samples,
-        seed=args.val_seed,
-        frames=config.max_frames,
-        image_size=config.image_size,
-        vocab=vocab,
-        max_instruction_tokens=config.max_instruction_tokens,
-        temporal_mask=config.temporal_mask,
-    )
+    if args.task == "plan":
+        train_ds = PlanSyntheticDataset(
+            args.train_samples,
+            seed=args.data_seed,
+            frames=config.max_frames,
+            image_size=config.image_size,
+            vocab=vocab,
+            max_instruction_tokens=config.max_instruction_tokens,
+        )
+        val_ds = PlanSyntheticDataset(
+            args.val_samples,
+            seed=args.val_seed,
+            frames=config.max_frames,
+            image_size=config.image_size,
+            vocab=vocab,
+            max_instruction_tokens=config.max_instruction_tokens,
+        )
+    else:
+        train_ds = SyntheticVideoDataset(
+            args.train_samples,
+            seed=args.data_seed,
+            frames=config.max_frames,
+            image_size=config.image_size,
+            vocab=vocab,
+            max_instruction_tokens=config.max_instruction_tokens,
+            temporal_mask=config.temporal_mask,
+        )
+        val_ds = SyntheticVideoDataset(
+            args.val_samples,
+            seed=args.val_seed,
+            frames=config.max_frames,
+            image_size=config.image_size,
+            vocab=vocab,
+            max_instruction_tokens=config.max_instruction_tokens,
+            temporal_mask=config.temporal_mask,
+        )
     train_loader = DataLoader(
         train_ds,
         batch_size=args.batch_size,
@@ -200,9 +233,12 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             mask = batch["mask"].to(device)
             input_ids = batch["input_ids"].to(device)
             labels = batch["labels"].to(device)
+            prompt_ids = batch.get("prompt_ids")
+            if prompt_ids is not None:
+                prompt_ids = prompt_ids.to(device)
 
             optimizer.zero_grad(set_to_none=True)
-            outputs = model(video, input_ids)
+            outputs = model(video, input_ids, prompt_ids=prompt_ids)
             loss, parts = vla_loss(outputs, mask, labels)
             if not torch.isfinite(loss):
                 raise RuntimeError(f"non-finite loss at step {step}")

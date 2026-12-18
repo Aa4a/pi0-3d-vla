@@ -19,7 +19,7 @@ import torch
 
 from .checkpoint import load_checkpoint
 from .metrics import hard_mask_scores
-from .synthetic import SyntheticVideoDataset
+from .synthetic import PlanSyntheticDataset, SyntheticVideoDataset
 from .visualize import make_prediction_panel
 
 
@@ -43,26 +43,42 @@ def main(argv: list[str] | None = None) -> None:
     model, payload = load_checkpoint(args.checkpoint, map_location=device)
     model.eval()
     cfg = model.config
-    dataset = SyntheticVideoDataset(
-        args.index + 1,
-        seed=args.data_seed,
-        frames=cfg.max_frames,
-        image_size=cfg.image_size,
-        vocab=model.vocab,
-        max_instruction_tokens=cfg.max_instruction_tokens,
-        temporal_mask=cfg.temporal_mask,
-    )
+    if cfg.prompt_conditioned:
+        dataset = PlanSyntheticDataset(
+            args.index + 1,
+            seed=args.data_seed,
+            frames=cfg.max_frames,
+            image_size=cfg.image_size,
+            vocab=model.vocab,
+            max_instruction_tokens=cfg.max_instruction_tokens,
+        )
+    else:
+        dataset = SyntheticVideoDataset(
+            args.index + 1,
+            seed=args.data_seed,
+            frames=cfg.max_frames,
+            image_size=cfg.image_size,
+            vocab=model.vocab,
+            max_instruction_tokens=cfg.max_instruction_tokens,
+            temporal_mask=cfg.temporal_mask,
+        )
     sample = dataset[args.index]
     video = sample["video"].unsqueeze(0).to(device)
+    prompt_ids = sample.get("prompt_ids")
+    if prompt_ids is not None:
+        prompt_ids = prompt_ids.unsqueeze(0).to(device)
     allowed = cfg.max_instruction_tokens - 1
-    max_new = args.max_new_tokens if args.max_new_tokens > 0 else min(20, allowed)
+    default_new = min(48, allowed) if cfg.prompt_conditioned else min(20, allowed)
+    max_new = args.max_new_tokens if args.max_new_tokens > 0 else default_new
     max_new = min(max_new, allowed)
-    generated = model.generate(video, max_new_tokens=max_new)
+    generated = model.generate(video, max_new_tokens=max_new, prompt_ids=prompt_ids)
     ids = generated["instruction_ids"][0].detach().cpu().tolist()
     prediction = model.vocab.decode(ids)
     mask_logits = generated["mask_logits"].detach().cpu()
     iou, dice = hard_mask_scores(mask_logits, sample["mask"].unsqueeze(0).float())
     print("checkpoint step:", payload.get("step"))
+    if "prompt" in sample:
+        print("prompt       :", sample["prompt"])
     print("ground truth :", sample["instruction"])
     print("prediction   :", prediction)
     print(f"mask IoU={iou.mean().item():.3f}  Dice={dice.mean().item():.3f}  exact={prediction.strip() == sample['instruction'].strip()}")
