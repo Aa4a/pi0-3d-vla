@@ -113,3 +113,13 @@ refinement 头可以看：当前帧 RGB、CLEAR/原视频差分、邻帧变化�
 - `CausalConv3d` 的“因果”只是：**输出 t 不偷看未来帧**，因此可以做流式/分块编码；它和“Transformer 能否知道时间顺序”是两件事。
 - 逐帧 mask 模式里的时间顺序来自：`T'` 个 slot mask query 的顺序 + 时间上的插值/refiner（以及 `T` 帧目标的逐帧监听）；不是来自卷积本身。
 - 连续动作的顺序同样不是 VAE 因果卷积给的：它来自 `H` 个 action token 的排列/位置编码与 flow-matching 监督。
+
+### Wan2.1 的 Transformer 本身是双向的
+
+不要把它和 Wan VAE 的 causal conv 混淆：
+
+- 官方 [Wan2.1 `wan/modules/model.py`](https://github.com/Wan-Video/Wan2.1/blob/main/wan/modules/model.py) 的 `WanSelfAttention.forward` 调用 `flash_attention(...)` 时没有传 `causal=True`；`flash_attention` 的默认值是 `causal=False`，默认 `window_size=(-1,-1)` 是全序列 attention；
+- `WanT2VCrossAttention` 对文本 context 的 cross-attention 同样没有 causal mask；T5 文本本身也是 encoder 表示；
+- Wan DiT 用 3D RoPE（`rope_apply(..., grid_sizes=(f,h,w), freqs)`）编码帧/高/宽位置，所以即使 attention 是双向的，模型仍然知道时间顺序；
+- 它的生成过程是扩散去噪：在一个去噪步内，整段噪声 latent 的所有 token 一起双向 attention；"时间上的先后"是循环去噪的 step，不是 token 的 causal 自回归；
+- **VAE 的 causal conv** 只出现在像素↔latent 的编解码器里。两者可以同时成立：VAE causal + DiT bidirectional。
