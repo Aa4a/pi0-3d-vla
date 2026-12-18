@@ -63,6 +63,8 @@ video [B,3,T,H,W] ─►│ TinyCausalVAE: 4×时间 / 8×空间 / Cz=4         
 
 完整问答与形状推导见 [架构图详解](docs/05a_architecture_diagram.md) 和 [第 5 课](docs/05_forward_walkthrough.md)。
 
+VAE latent 和指令文本如何对齐、为什么用联合注意力：见 [05b：latent 与文本的对齐 FAQ](docs/05b_latent_text_alignment.md)。
+
 ## 问题定义
 
 **输入**

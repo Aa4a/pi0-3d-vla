@@ -1,0 +1,77 @@
+# 05b：VAE latent 和指令文本是怎么“对齐”的？
+
+## 1. 一句话回答
+
+**靠拼接进同一条序列后的联合 self-attention（带结构化的可见性 mask）做隐式对齐；没有单独的 cross-attention 模块，也没有显式的词—帧/词—patch 对齐监督。**
+
+## 2. 代码里实际发生的事
+
+三种 token 各自带位置编码后，拼成一条序列：
+
+```text
+video_tokens        [B, 128, d]   + video_pos_embed
+mask_queries        [B,  64, d]   （可学习的位置查询）
+instruction_tokens  [B,   9, d]   + instruction_pos_embed
+        └──────────────┬────────────────┘
+                       ▼
+x = [ video_tokens | mask_queries | instruction_tokens ]   [B, 201, d]
+```
+
+`model.py` 中没有任何"把 video 和 text 逐位对齐"的操作，只是 `torch.cat(..., dim=1)`。
+位置编码只负责各自序列内部的顺序：video 是 time→height→width 的时空顺序，text 是词序。
+**没有**把词 k 绑到某一帧或某一 patch 的对应表。
+
+接着，一个 `SelfAttention` 对整条 `x` 计算一次 Q/K/V，并用 `[1,1,201,201]` 的布尔 `attn_mask` 限定可见性：
+
+```text
+对第 j 个 instruction token 的 query：
+  可以看  全部 128 个 video token
+        + 全部 64 个 mask query
+        + instruction 的第 0..j 个 token（因果）
+  不可以看 instruction 的未来 token
+```
+
+也就是说，每个词位置的 query 对**所有帧、所有空间位置**的视频 token 做一次 softmax 加权聚合（这是"多对多"的注意力，不是一对一配对）。它自己决定把注意力放在哪些 video token 上；权重是学出来的，不是规则指定的。每一层都可以重新做这件事，所以到高层时文本 hidden state 已经混合了视频信息。
+
+反过来：
+
+- video token 只能看 video token，**看不到**文本；
+- mask query 可以看 video 和 mask query，**看不到**文本；
+- instruction token 可以看 video、mask query，并按因果看 instruction。
+
+## 3. “对齐”是训练信号逼出来的
+
+没有 CLIP 式对比学习，也没有词—帧定位标签。对齐完全靠两个监督：
+
+```text
+language loss: CE(instruction_logits, next_token)
+mask loss:     BCE + 0.5·softDice(mask_logits, target_mask)
+```
+
+语言分支要正确预测下一个词（例如 `blue`、`pad`），就必须在视频 tokens 里找到与目标颜色/位置相关的证据。于是 attention 从随机初始化逐渐学会读哪些时空 token。这是**隐式、任务驱动**的对齐，不是可解释的 word-to-frame 对应，也不保证 attention 权重就是人类理解的对齐。
+
+## 4. 那它是 joint attention 还是 cross-attention？
+
+**实现是带结构化 mask 的联合 self-attention（joint self-attention）。**
+
+- 一条 `x`、一个 `qkv=Linear(d,3d)`、一套 QKV 投影参数、一个 softmax；
+- `mask` 决定哪些 query-key 对有效；
+- "instruction 的 Q 看 video 的 K/V" 是这张联合 attention 矩阵里的一个子块（cross-modal 子块）。
+- 从**信息流**看它确实等价于 instruction→video 的 cross-attention；但代码里没有第二个 cross-attn 子层、没有另一套 K/V 投影。
+
+## 5. 为什么不用独立的 cross-attention？
+
+对这个 toy 模型：joint masked self-attention 已经**覆盖**了 cross-attention 能做的事，而且是更一般的写法：
+
+- 只要 mask 某一个子块，就得到 cross-attention；不 mask 就是 self-attention；
+- video→video、mask→video、text→video、text→mask、text→causal text 五种关系可以在一张 `[N,N]` 里一次表达，不需要五套模块；
+- 三类 token 共用同一个 block 的权重和 residual stream，参数量更少、代码更好对照测试（如"交换 instruction，mask logits 不变"）；
+- π0 / 现代 VLM 的 decoder-only 主流做法也是把视觉前缀 token 与文本 token 拼成一条序列，用 attention mask 控制可见性（prefix-LM），而不是再加一个 encoder-decoder cross-attention 模块。
+
+代价与取舍：
+
+- 联合 attention 是稠密的 `N×N`，被 mask 掉的非法对也占内存/计算（`N=201` 的 toy 无所谓；真实视频 `Nv=10800` 时就是大问题，需要稀疏/分块/ROI 或 cross-attn 反向优化）；
+- 如果以后想冻结一个预训练语言 decoder，只在中间插视频条件（Flamingo/Perceiver 风格），独立 cross-attention adapter 会更自然，因为它不破坏原 decoder 的 self-attn 权重；
+- 如果 vision 和 language 的宽度不同，或者视频 memory 不能参与 self-attention 更新，分开的 Q/K/V 两套模块也更合适。
+
+**结论**：当前选择是"先在一个统一序列里把三类 token 用 mask 控制可见性"，简单、统一、便于教学；真正的显式 word-frame 对齐和独立 cross-attn 留给以后的真实规模实验。
