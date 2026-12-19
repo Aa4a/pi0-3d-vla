@@ -10,9 +10,7 @@
 
 ## 架构总览
 
-![pi0-3d-vla 架构图](docs/assets/architecture.svg)
-
-终端 / 纯文本可读版：
+纯文本架构图：
 
 ```text
                     ┌──────── 3D VAE Encoder（只作 tokenizer）─────────┐
