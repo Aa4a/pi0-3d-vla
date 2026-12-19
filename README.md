@@ -73,6 +73,8 @@ VAE latent 和指令文本如何对齐、为什么用联合注意力：见 [05b�
 
 新任务：video + prompt → timed plan + per-frame mask：见 [05f：prompt-conditioned timed plan](docs/05f_prompt_conditioned_plan.md)。
 
+方向确认（先做 3D 时空动作表示，再接连续控制，以及三类对齐的路线）：见 [05g：目标与 3D 表示](docs/05g_goal_and_3d_representation.md)。
+
 ## 问题定义
 
 **输入**
