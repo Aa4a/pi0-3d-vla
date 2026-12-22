@@ -79,6 +79,8 @@ VAE latent 和指令文本如何对齐、为什么用联合注意力：见 [05b�
 
 RGB-D 输入：只多一路 Depth，以及怎么用同一 Wan VAE 编码成 in-context 条件：见 [05i：RGB-D Depth 输入](docs/05i_rgbd_depth_input.md)。
 
+π0 专题（官方 openpi 实现：PaliGemma + action expert + block mask + flow matching）：见 [π0 第一讲](docs/pi0_01_overview.md)。
+
 ## 问题定义
 
 **输入**
