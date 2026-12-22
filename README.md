@@ -75,6 +75,8 @@ VAE latent 和指令文本如何对齐、为什么用联合注意力：见 [05b�
 
 方向确认（先做 3D 时空动作表示，再接连续控制，以及三类对齐的路线）：见 [05g：目标与 3D 表示](docs/05g_goal_and_3d_representation.md)。
 
+参考 SCAIL-2 的简化架构（单 Wan DiT + in-context 条件 + mask 通道 + RoPE + flow matching）：见 [05h：SCAIL-2 式 DiT 对齐](docs/05h_scail2_style_wan_dit.md)。
+
 ## 问题定义
 
 **输入**

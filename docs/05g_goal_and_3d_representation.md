@@ -1,5 +1,7 @@
 # 05g：方向确认——先做“3D 时空动作表示”，再接连续控制
 
+> 注：本页的 3D 表示/时间/3D 评测目标仍有效，但“双视觉编码器 + 多组对齐 loss + 独立 cross-attention”的复杂路线已被 [05h](05h_scail2_style_wan_dit.md) 的 SCAIL-2 式单 DiT 条件注入方案取代。第一阶段只做 in-context 条件 + mask 通道 + RoPE + flow matching。
+
 ## 1. 目标决议
 
 主路线选 **第三种 → 第二种**：
