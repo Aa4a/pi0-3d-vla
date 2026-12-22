@@ -77,6 +77,8 @@ VAE latent 和指令文本如何对齐、为什么用联合注意力：见 [05b�
 
 参考 SCAIL-2 的简化架构（单 Wan DiT + in-context 条件 + mask 通道 + RoPE + flow matching）：见 [05h：SCAIL-2 式 DiT 对齐](docs/05h_scail2_style_wan_dit.md)。
 
+RGB-D 输入：只多一路 Depth，以及怎么用同一 Wan VAE 编码成 in-context 条件：见 [05i：RGB-D Depth 输入](docs/05i_rgbd_depth_input.md)。
+
 ## 问题定义
 
 **输入**
